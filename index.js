@@ -114,7 +114,7 @@ const RESULT_SCHEMA = {
     mode: { type: "string", enum: ["copy", "move", "takeover"] },
     sourceStopped: { type: "boolean" },
     sourceGoal: {
-      type: ["object", "null"],
+      type: "object",
       additionalProperties: false,
       required: ["id", "phaseBefore", "phaseAfter"],
       properties: {
@@ -336,7 +336,7 @@ export function apply(ctx) {
       : {
           mode: "takeover",
           sourceStopped: takeover.sourceStopped,
-          sourceGoal: takeover.sourceGoal ?? null,
+          ...(takeover.sourceGoal === null ? {} : { sourceGoal: takeover.sourceGoal }),
           chain: {
             rootId: takeover.chain.rootId,
             depth: takeover.chain.depth,

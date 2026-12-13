@@ -271,7 +271,7 @@ test("a source session without a goal stops nothing", async (t) => {
 
   const result = await run({ mode: "takeover", history: "summary" });
   assert.equal(result.sourceStopped, true);
-  assert.equal(result.sourceGoal, null);
+  assert.equal("sourceGoal" in result, false);
   assert.match(result.note, /没有 goal/);
   assert.equal(goals.calls.length, 1);
 });
