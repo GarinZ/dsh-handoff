@@ -49,7 +49,7 @@
 2. 解析 workspace（现有 `resolveTarget`）。
 3. 读 chain 状态，先做**链深检查**；超上限立即抛错，不创建任何会话、不暂停 goal。
 4. `ctx.get("goals", false)`：拿不到 goals 服务时降级为旧 copy 行为，返回 `sourceStopped=false` 并说明原因（没有 goal 服务就没有 goal-round driver，源不会自动续跑，降级是安全的）。拿到服务但 `goals.get` 抛出 `GOAL_AGENT_NOT_LIVE` 以外的错误时**失败关闭**：取消交接并报错，避免“报告已停源、实际仍在续跑”。
-5. `goals.get(exec.agent)` 读源 goal；`GOAL_AGENT_NOT_LIVE` 或没有 goal 视为“无需暂停”。
+5. `goals.get(exec.agent)` 读源 goal；`GOAL_AGENT_NOT_LIVE` 时通过 `ctx.agents.get` 找到源会话的 live agent 重试一次，仍解析不到则取消交接；没有 goal 视为“无需暂停”。
 6. 重复交接检查：状态里有该源的 takeover 记录，且源 goal 当前仍是 `paused` 时拒绝，并返回原后继 id。用户 `resume` 源 goal、goal 已 `complete`、或源已没有 goal 时，允许新的交接。
 7. `goals.pause(agent, { id, revision })`；`GOAL_STALE_REVISION` 时重新 `get` 并重试一次，其他错误直接失败。
 8. 创建后继（fork 或 summary-only）、重定位、rename、暂存 chain 记录。
@@ -97,7 +97,7 @@
 }
 ```
 
-- `sourceStopped=false` 时 `note` 必须说明是“没有 goals 服务”还是“源 goal 本来就不在运行”。
+- `sourceStopped=false` 只出现在“没有 goals 服务、降级为 copy”时，`note` 必须说明降级原因。源 goal 不存在或本来就不在 active（paused/complete）时返回 `sourceStopped=true`、省略 `sourceGoal`，`note` 说明没有可暂停的 goal。
 - 后继延迟启动时返回 `turnStarted=false`、`queued=true`，`note` 说明“源 turn 结束后启动”。
 
 ## 7. 兼容矩阵
@@ -170,10 +170,11 @@
 
 ## 12. 验证结果（2026-12-13）
 
-- 单元测试：`npm test` → 72 tests / 70 pass / 0 fail / 2 cancelled（`test/visible-turn.test.mjs:125`、`:143` 为改动前既有）。
+- 单元测试：`npm test` → 77 tests / 75 pass / 0 fail / 2 cancelled（`test/visible-turn.test.mjs:125`、`:143` 为改动前既有；新增 5 例覆盖 foreign caller agent 重试、不可解析 agent、坏 state 拒绝覆盖、prune 保留祖先、链深变量严格解析）。
 - 隔离 DSH_HOME（`/tmp/dsh-e2e.RitT53`，web profile `e2eweb`，插件 link 安装）真实 e2e：源会话 `session-67b8fa93` 创建 goal 后调用 `handoff_session(mode=takeover, history=summary, start_turn=false)`，返回 `mode=takeover, sourceStopped=true, sourceGoal={phaseBefore:"active", phaseAfter:"paused"}, chain={rootId:源会话, depth:1, maxDepth:20}`；子会话 `session-d4a2cd38` 创建且未被自动启动；`state.json` 键为子会话、`depth:1`；UI 显示「已暂停的目标」。
 - 链深拒绝 e2e（同一隔离环境）：在 `state.json` 给探针会话预置 `depth: 20` 后再调用 takeover，真实 host 直接拒绝、未创建会话：`Error: handoff: 这次 takeover 会成为第 21 层交接链（根会话 session-0daee0b7-3ef7-4729-93a9-82705ad991f9，上限 20）。继续交接只会让链无限变长；请在当前最新的会话里继续工作，或显式用 mode="copy" 开一条独立分支（copy 不会停止源会话）。`
 - 重复交接 e2e：对 goal 已 paused 且已有后继的源会话再次 takeover，返回 `Error: handoff: 源会话 session-67b8fa93-5329-45b9-9022-59fb3c68db55 已经 takeover 交接给 session-d4a2cd38-538c-48a4-9c5a-cee630f53d54，且它的 goal 仍是 paused。请在后继会话里继续；如果确实要从源会话再交接一次，先在源会话里 resume 这个 goal。`；两次拒绝都没有新增会话目录、没有写 `state.json`。
 - 真实 host 暴露的 bug：`RESULT_SCHEMA.sourceGoal.type: ["object","null"]` 不被 `assertSupportedJsonSchema` 接受，插件在真实环境注册失败（`JsonSchemaError: … type must be a single type string`）。已改为单类型 `object`，无 goal 时省略该字段（提交 `188e9d9`）。
+- 审查后修复（未发布）：延迟启动的 summary 简报先经 `openVisibleTurn` 持久化、turn/end 后只发内存 nudge；`GOAL_AGENT_NOT_LIVE` 通过 live agent 重试；无 goals 服务不写链；记录失败时错误说明后继已建；state 读失败拒绝覆盖、prune 保留最近边的祖先、链深解析严格化。
 - 提交：`6282b98`（takeover 实现）、`188e9d9`（schema 修复）。
 - 待办：用户对 §11 三项的确认；budget guard 文案与发布按 [`budget-guard-integration.md`](budget-guard-integration.md)、[`release-plan.md`](release-plan.md) 执行。

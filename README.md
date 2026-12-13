@@ -208,7 +208,7 @@ Agent 会调用：
 - **`mode: "move"`（beta）**：迁移推迟到当前回合结束（`turn/end`）执行，避免在工具调用中途改写正在写入的日志；工具当时只返回 `queued: true`。如果目标路径与当前工作区相同，则只补写简报、不搬文件。
 - **`takeover` 的所有权语义**：pause 发生在后继创建之前；创建/写简报/记录链深任一步失败时，只要后继还没创建就把源 goal 恢复；后继已创建则保持 paused，错误里给出后继 id，避免源 goal 自动续跑后与子会话并行写同一目录。同一源仍有 paused 的 goal 且已存在后继时拒绝重复交接，并指回原后继。
 - **交接链状态**：`~/.dsh/handoff/state.json`（`DSH_HANDOFF_STATE_DIR` 覆盖；默认跟随 `DSH_HOME`），按后继会话 id 记录 `{from, at, rootId, depth}`，原子写、保留 30 天内最近 1000 条。`copy`/`move` 也会记录，但只有 `takeover` 检查上限。
-- **降级路径**：profile 不提供 `goals` 服务（如 headless/sdk），或源会话本来就没有 goal 时，`takeover` 等同 `copy`，返回 `sourceStopped: false` 并说明原因——没有 goal 就没有自动续跑的驱动，交接仍然安全。
+- **降级路径**：profile 不提供 `goals` 服务（如 headless/sdk）时，`takeover` 等同 `copy`，返回 `sourceStopped: false` 并说明原因——没有 goal 就没有自动续跑的驱动，交接仍然安全。源会话本来就没有 goal（或 goal 已 paused/complete）时仍返回 `sourceStopped: true` 并说明没有可暂停的 goal。
 
 ## 已知边界
 

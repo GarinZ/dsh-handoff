@@ -308,6 +308,15 @@ export function apply(ctx) {
     }
   };
 
+  /** The registry's live agent for a session; a PTC executor may hand us a proxy. */
+  const liveAgentFor = (sessionId) => {
+    try {
+      return ctx.agents?.get?.(sessionId);
+    } catch {
+      return undefined;
+    }
+  };
+
   /**
    * Remember which successor a source handed off to, immediately after the
    * successor exists. From this point on the source goal must stay paused:
@@ -316,6 +325,9 @@ export function apply(ctx) {
    */
   const recordTakeoverChild = async (takeover, childId) => {
     takeover.childId = childId;
+    // A degraded takeover (no goals service) is a copy: record nothing, so the
+    // chain cannot grow through handoffs that never stopped anything.
+    if (takeover.sourceStopped !== true) return;
     try {
       await recordTakeoverEdge({
         sourceId: takeover.sourceId,
@@ -356,7 +368,7 @@ export function apply(ctx) {
     } else if (takeover.reason === "paused") {
       parts.push(`已在创建后继前暂停源会话的 goal（revision ${takeover.paused?.revision ?? "?"}），它不会再自动续跑。`);
     }
-    if (deferred) parts.push("交接简报已排队，等源会话本轮结束后自动投递给新会话。");
+    if (deferred) parts.push("交接简报已就绪，等源会话本轮结束后自动启动新会话。");
     return parts.join("");
   };
 
@@ -364,17 +376,31 @@ export function apply(ctx) {
    * Successors whose first turn waits for the source turn to end. Starting both
    * in the same turn would leave two sessions writing the same worktree at once.
    */
+  const deferredNudge =
+    "【Handoff】源会话本轮工作已结束，交接现在生效。请先阅读上面的交接简报再继续，不要重复已经完成的工作。";
   const pendingStarts = new Map();
-  const queueDeferredStart = (sourceId, childId, text) => {
-    pendingStarts.set(sourceId, { childId, text });
+  const queueDeferredStart = (sourceId, childId, text, appendFallback) => {
+    pendingStarts.set(sourceId, { childId, text, appendFallback });
+  };
+  const appendDeferredFallback = (pending) => {
+    const child = ctx.sessions.get(pending.childId);
+    if (child === undefined || typeof child.append !== "function") return;
+    try {
+      appendBrief(child, pending.text, { messageId: randomUUID() });
+    } catch (error) {
+      log.warn?.(`dsh-handoff: appending the deferred brief to ${pending.childId} also failed: ${String(error)}`);
+    }
   };
   const startDeferredChild = async (session) => {
     const pending = pendingStarts.get(session.id);
     if (pending === undefined) return;
-    pendingStarts.delete(session.id);
+    // Resolve the controller before dropping the entry: a successor whose brief
+    // only survives in this Map must not be forgotten on a failed lookup.
     const controller = ctx.get("sessionController", false);
+    pendingStarts.delete(session.id);
     if (controller === undefined) {
       log.warn?.(`dsh-handoff: deferred successor ${pending.childId} cannot start — session controller is unavailable`);
+      if (pending.appendFallback) appendDeferredFallback(pending);
       return;
     }
     try {
@@ -384,15 +410,8 @@ export function apply(ctx) {
       );
       log.info?.(`dsh-handoff: started deferred successor ${pending.childId} after ${session.id} ended its turn`);
     } catch (error) {
-      log.warn?.(`dsh-handoff: starting deferred successor ${pending.childId} failed, appending the brief instead: ${String(error)}`);
-      const child = ctx.sessions.get(pending.childId);
-      if (child !== undefined && typeof child.append === "function") {
-        try {
-          appendBrief(child, pending.text, { messageId: randomUUID() });
-        } catch (appendError) {
-          log.warn?.(`dsh-handoff: appending the deferred brief to ${pending.childId} also failed: ${String(appendError)}`);
-        }
-      }
+      log.warn?.(`dsh-handoff: starting deferred successor ${pending.childId} failed: ${String(error)}`);
+      if (pending.appendFallback) appendDeferredFallback(pending);
     }
   };
 
@@ -404,10 +423,10 @@ export function apply(ctx) {
     const reason = error instanceof Error ? error.message : String(error);
     if (takeover === undefined) throw error;
     if (takeover.childId !== undefined) {
-      const suffix = takeover.paused === undefined
+      const pausedNotice = takeover.paused === undefined
         ? ""
-        : `\n新会话 ${takeover.childId} 已创建；源会话 ${takeover.sourceId} 保持 paused（不会自动续跑）。`;
-      throw new Error(`${reason}${suffix}`);
+        : `；源会话 ${takeover.sourceId} 保持 paused（不会自动续跑）`;
+      throw new Error(`${reason}\n新会话 ${takeover.childId} 已创建${pausedNotice}。`);
     }
     const restored = await resumeSourceGoal({ goals: takeover.goals, agent: takeover.agent, paused: takeover.paused });
     const suffix = takeover.paused === undefined
@@ -455,9 +474,22 @@ export function apply(ctx) {
     let queued = false;
     if (takeover !== undefined && startTurn) {
       // The successor's first turn waits for the source turn to end: the source
-      // goal is already paused, but it may still be mid-turn.
-      queueDeferredStart(sourceId, childId, briefText);
-      briefAttached = false;
+      // goal is already paused, but it may still be mid-turn. Persist the brief
+      // first through the loop's empty visibility turn, so a restart between now
+      // and turn/end cannot leave the successor blank; only the short nudge
+      // stays in memory.
+      let persisted = false;
+      try {
+        const visible = await openVisibleTurn({ ctx, controller, sessionId: childId, text: briefText, signal });
+        persisted = true;
+        if (!visible.opened) {
+          log.warn?.(`dsh-handoff: ${childId} did not close its visibility turn (${visible.reason})`);
+        }
+      } catch (error) {
+        log.warn?.(`dsh-handoff: ${childId} could not persist the deferred brief, keeping it in memory: ${String(error)}`);
+      }
+      queueDeferredStart(sourceId, childId, persisted ? deferredNudge : briefText, false);
+      briefAttached = persisted;
       queued = true;
     } else if (startTurn) {
       // A real first turn: the loop opens it and the brief is its first message.
@@ -570,7 +602,7 @@ export function apply(ctx) {
       if (summary.length === 0) throw new Error("handoff: `summary` must be a non-empty handoff brief");
       const history = args?.history === "summary" ? "summary" : "full";
       const mode = args?.mode === "takeover" ? "takeover" : args?.mode === "move" ? "move" : "copy";
-      const startTurn = args?.start_turn === undefined ? mode === "takeover" : args?.start_turn === true;
+      let startTurn = args?.start_turn === undefined ? mode === "takeover" : args?.start_turn === true;
       if (history === "summary" && mode === "move") {
         throw new Error(
           "handoff: history=summary cannot be combined with mode=move — move relocates this session itself (with its full history) at the end of the turn. " +
@@ -599,7 +631,13 @@ export function apply(ctx) {
       let takeover;
       if (mode === "takeover") {
         const goals = goalsService();
+        // Without a goals service there is no goal round driver to stop, so the
+        // degraded takeover behaves exactly like copy: do not start a turn by
+        // default. An explicit start_turn is still honoured.
+        if (goals === undefined && args?.start_turn === undefined) startTurn = false;
         const chain = await chainPosition(sourceId);
+        // No goals means no edge is recorded (recordTakeoverChild skips it), so
+        // the chain cannot grow and its limit has nothing to enforce.
         if (goals !== undefined && chain.depth > chain.maxDepth) {
           throw new Error(
             `handoff: 这次 takeover 会成为第 ${chain.depth} 层交接链（根会话 ${chain.rootId}，上限 ${chain.maxDepth}）。` +
@@ -650,7 +688,13 @@ export function apply(ctx) {
       if (takeover !== undefined && takeover.goals !== undefined) {
         Object.assign(
           takeover,
-          await pauseSourceGoal({ goals: takeover.goals, agent, sourceId, previousChildId: takeover.previousChildId })
+          await pauseSourceGoal({
+            goals: takeover.goals,
+            agent,
+            sourceId,
+            previousChildId: takeover.previousChildId,
+            resolveLiveAgent: () => liveAgentFor(sourceId)
+          })
         );
       }
 
@@ -669,7 +713,8 @@ export function apply(ctx) {
           queued: true,
           note:
             `已安排：本轮结束后把当前会话（${sourceId}）迁移到「${workspace.title}」(${workspace.path})，并在那里写入交接简报。` +
-            `迁移在回合边界执行，本轮的工具调用与文件操作不会被中断；完成前请不要关闭窗口。`
+            `迁移在回合边界执行，本轮的工具调用与文件操作不会被中断；完成前请不要关闭窗口。` +
+            (args?.start_turn === undefined ? "" : "（mode=move 的启动时机固定在本轮结束后，start_turn 不适用。）")
         };
       }
 
@@ -752,8 +797,19 @@ export function apply(ctx) {
       let turnStarted;
       let queued = false;
       if (deferredStart) {
-        queueDeferredStart(sourceId, childId, brief);
-        briefAttached = false;
+        // A fork already has a model-visible surface head, so the brief can be
+        // appended now and only the short nudge has to survive in memory.
+        let persisted = false;
+        if (child !== undefined && typeof child.append === "function") {
+          try {
+            appendBrief(child, brief, { messageId: randomUUID() });
+            persisted = true;
+          } catch (error) {
+            log.warn?.(`dsh-handoff: appending the deferred brief to ${childId} failed, keeping it in memory: ${String(error)}`);
+          }
+        }
+        queueDeferredStart(sourceId, childId, persisted ? deferredNudge : brief, true);
+        briefAttached = persisted;
         turnStarted = false;
         queued = true;
       } else {
