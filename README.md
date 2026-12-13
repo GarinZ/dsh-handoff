@@ -176,7 +176,7 @@ Agent 会调用：
 - `history`：`full`（默认）复制完整历史；`summary` 不复制任何事件，只开一个带简报的空白会话。
 - `title`：可选，避免目标工作区里出现两个同名会话。
 - `start_turn`：为 `true` 时在新会话里跑一轮（它会读到简报并回应）。`copy`/`move` 下默认 `false`（只记录，不消耗模型调用）；`takeover` 下默认 `true`，但会**等到源会话当前回合结束**才投递，避免同一个 worktree 出现两个 writer。
-- `mode`：`copy`（默认）复制出一个新会话，原会话不动；`move` 把**当前会话本身**在回合结束后迁到目标工作区（id 不变、历史全保留），并在新位置写入简报——适合「这个对话本身就该在那边继续」。`move` 只能搭配 `history: "full"`。`takeover` 复制出新会话，并在创建它之前**暂停源会话的 goal**（`goals.pause`），让源 goal 不再自动续跑、交接链不再分叉出第二个 root。返回 `sourceStopped: true` 与 `sourceGoal: {id, phaseBefore, phaseAfter}`；链深记录在 `~/.dsh/handoff/state.json`，超过上限（默认 20，`DSH_HANDOFF_MAX_CHAIN_DEPTH` 可调）直接拒绝且不创建任何会话。没有 goals 服务时降级为 `copy` 并在 `note` 里说明。`takeover` 不能与 `move` 同用。
+- `mode`：`copy`（默认）复制出一个新会话，原会话不动；`move` 把**当前会话本身**在回合结束后迁到目标工作区（id 不变、历史全保留），并在新位置写入简报——适合「这个对话本身就该在那边继续」。`move` 只能搭配 `history: "full"`。`takeover` 复制出新会话，并在创建它之前**暂停源会话的 goal**（`goals.pause`），让源 goal 不再自动续跑、交接链不再分叉出第二个 root。返回 `sourceStopped: true` 与 `sourceGoal: {id, phaseBefore, phaseAfter}`；链深记录在 `~/.dsh/handoff/state.json`，指连续 takeover 的代数（A→B 为 1 层，B→C 为 2 层），与 budget guard 的步数/token 上限无关；超过上限（默认 20，`DSH_HANDOFF_MAX_CHAIN_DEPTH` 可调）直接拒绝且不创建任何会话。没有 goals 服务时降级为 `copy` 并在 `note` 里说明。`takeover` 不能与 `move` 同用。
 
 对工作量的兜底：会话里连一问一答都没有时，工具会直接拒绝（`这次会话还没有可交接的对话`），免得留下一个空壳会话。
 

@@ -160,13 +160,13 @@
 3. 回归：`npm test`；旧 copy/move 用例全绿；隔离 DSH_HOME 的 takeover 冒烟；在真实 profile 里手动跑一次 copy（确认完全没变）。
 4. 发布前用 `git diff rollback/official-0.7.4..feat/takeover` 自审，确认默认路径没有行为变化。
 
-## 11. 待确认
+## 11. 默认值确认（2026-12-13）
 
-1. 模式名：`takeover`（推荐）还是 `stop_source` 布尔参数？
-2. `takeover` 的 `start_turn` 默认 `true` 且延迟到源 turn/end（推荐），还是默认 `false` 让用户手动打开？
-3. 链深默认 20（推荐）、10，还是不设上限？
+1. 模式名：用户明确确认用 `takeover`。
+2. `takeover` 的 `start_turn` 默认 `true` 且延迟到源 turn/end：用户表示缺少上下文判断“默认 false”的含义，解释后未提出改动，按推荐值保留。
+3. 链深默认 20：用户表示不清楚它控制什么、是否必要、是否与 budget guard 冲突，解释后未提出改动，按推荐值保留；`DSH_HANDOFF_MAX_CHAIN_DEPTH` 可覆盖。
 
-未收到回复时的处理：按三个推荐项继续实现（`takeover` / 默认延迟启动 / 上限 20），但在用户确认前**不发布、不升级正在运行的 profile**；三项都是单点默认值，确认后要改只需改默认值与文案。
+三项默认值已定。发布与升级 desktop profile 仍需用户明确指令；npm publish 需要用户本机 2FA。
 
 ## 12. 验证结果（2026-12-13）
 
