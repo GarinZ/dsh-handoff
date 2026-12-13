@@ -140,9 +140,10 @@
 
 1. `export DSH_HOME=$(mktemp -d /tmp/dsh-takeover-XXXX)`。
 2. 复制一个最小 profile（或 `dsh --from-default-profile`），把本地仓库 link 进该 profile。
-3. 只在该 home 里跑 `dsh headless`，提示词要求先 create_goal、再 handoff_session(mode=takeover, start_turn=true)。
-4. 断言：源会话出现 `goal/change` operation=pause；后继会话存在且首条消息是交接简报；源会话 turn/end 后没有新的 goal round。
-5. 凭据从 `~/.dsh/.credentials.yaml` 临时复制，测试结束删除整个临时 home；不把凭据写进仓库。
+3. **必须用 web/desktop 类 profile**：handoff 的服务 guard 需要 `sessionController`、`workspaceRegistry`、`sessionPersistence` 三者同时存在，headless/acp/sdk profile 都不提供前两者，handoff 在那里不可执行（这是 profile 能力边界，不是 takeover 的 bug）。
+4. 在该 home 里起 `dsh --profile <web> --no-open --port 0`，从 UI（agent-browser）或模型调用触发：先 create_goal，再 handoff_session(mode=takeover, start_turn=false)。
+5. 断言：源会话出现 `goal/change` operation=pause 且 UI 显示「已暂停的目标」；后继会话存在且首条消息是交接简报；`$DSH_HOME/handoff/state.json` 有 `{from, at, rootId, depth}`；源会话 turn/end 后没有新的 goal round。
+6. 凭据用进程环境变量 `DEEPSEEK_API_KEY`（拷 `.credentials.yaml` 到隔离 home 仍会报 `MISSING_CREDENTIAL`）；测试结束删除整个临时 home，不把凭据写进仓库。
 
 需要先确认 `dsh` 是否读取 `DSH_HOME`（launcher 里未见显式设置），实现阶段第一步验证。
 
@@ -150,7 +151,7 @@
 
 - budget-guard 在 hard 阶段的 `ALLOWED_TOOLS` 已包含 `handoff_session`（`/Users/garin/.dsh/local-bundles/dsh-budget-guard/index.js` 附近）。
 - hard 文案与 soft 注入文案应改成：自动交接用 `mode=takeover`，手动 fork 用 `mode=copy`。
-- budget-guard 是本地 link bundle，改动属于发布阶段，需用户确认后再动。
+- budget-guard 是本地 link bundle，改动属于发布阶段，需用户确认后再动；两行常量的具体替换、顺序与回滚见 [`budget-guard-integration.md`](budget-guard-integration.md)。必须先升级 handoff >= 0.8.0 再改文案，否则旧版 enum 会拒绝 `takeover`。
 
 ## 10. 发布与回归
 
@@ -166,3 +167,11 @@
 3. 链深默认 20（推荐）、10，还是不设上限？
 
 未收到回复时的处理：按三个推荐项继续实现（`takeover` / 默认延迟启动 / 上限 20），但在用户确认前**不发布、不升级正在运行的 profile**；三项都是单点默认值，确认后要改只需改默认值与文案。
+
+## 12. 验证结果（2026-12-13）
+
+- 单元测试：`npm test` → 72 tests / 70 pass / 0 fail / 2 cancelled（`test/visible-turn.test.mjs:125`、`:143` 为改动前既有）。
+- 隔离 DSH_HOME（`/tmp/dsh-e2e.RitT53`，web profile `e2eweb`，插件 link 安装）真实 e2e：源会话 `session-67b8fa93` 创建 goal 后调用 `handoff_session(mode=takeover, history=summary, start_turn=false)`，返回 `mode=takeover, sourceStopped=true, sourceGoal={phaseBefore:"active", phaseAfter:"paused"}, chain={rootId:源会话, depth:1, maxDepth:20}`；子会话 `session-d4a2cd38` 创建且未被自动启动；`state.json` 键为子会话、`depth:1`；UI 显示「已暂停的目标」。
+- 真实 host 暴露的 bug：`RESULT_SCHEMA.sourceGoal.type: ["object","null"]` 不被 `assertSupportedJsonSchema` 接受，插件在真实环境注册失败（`JsonSchemaError: … type must be a single type string`）。已改为单类型 `object`，无 goal 时省略该字段（提交 `188e9d9`）。
+- 提交：`6282b98`（takeover 实现）、`188e9d9`（schema 修复）。
+- 待办：用户对 §11 三项的确认；budget guard 文案与发布按 [`budget-guard-integration.md`](budget-guard-integration.md)、[`release-plan.md`](release-plan.md) 执行。
