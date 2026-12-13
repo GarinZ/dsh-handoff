@@ -11,7 +11,7 @@ takeover 是向后兼容的新模式：默认仍是 `copy`，`move` 与 `history
 
 ## 分支与版本
 
-- 当前分支 `feat/takeover`，HEAD `188e9d9`；基线 `master` = `7a21a77`（origin/master）。
+- 当前分支 `feat/takeover`，HEAD `f975336`；基线 `master` = `7a21a77`（origin/master）。
 - 版本从 `0.7.4` 升到 `0.8.0`；打 tag `v0.8.0`。
 
 ## 步骤
@@ -31,7 +31,7 @@ takeover 是向后兼容的新模式：默认仍是 `copy`，`move` 与 `history
    dsh plugin --profile desktop add @garinz/dsh-handoff@0.8.0
    ```
    重启 DSH（插件 bundle 变更需要重启，客户端 UI 热更不适用于 Host 端工具 schema）。
-8. 升级后 smoke：`/handoff` 的 copy 路径不变；在 scratch 工作区让 Agent 调 `handoff_session(mode: "takeover", history: "summary", start_turn: false)`，确认源侧「已暂停的目标」、`state.json`、子会话存在；再 resume 源 goal，确认「重复交接拒绝」提示指向原后继。
+8. 升级后 smoke：`/handoff` 的 copy 路径不变；在 scratch 工作区让 Agent 调 `handoff_session(mode: "takeover", history: "summary", start_turn: false)`，确认源侧「已暂停的目标」、`state.json`、子会话存在；在源 goal 仍 paused 时再调一次 takeover，确认「重复交接」提示指向原后继；resume 源 goal 后再调一次 takeover，确认按新链允许并暂停源 goal。
 
 ## 回归清单
 
@@ -46,6 +46,7 @@ takeover 是向后兼容的新模式：默认仍是 `copy`，`move` 与 `history
 | takeover 无 goals 服务 | 降级 copy 并说明 |
 | 链深 21 | 拒绝且不创建会话 |
 | 重复交接（源仍 paused） | 拒绝并给出原后继 id |
+| resume 源 goal 后再 takeover | 允许，按新链记录并再次暂停源 goal |
 | pause 失败 | 不创建会话，无副作用 |
 | 创建失败 | 源 goal 恢复 active（用 pause 返回的 revision） |
 | 记录链深失败 | 源保持 paused，不 resume，错误给出后继 id |
