@@ -1,10 +1,9 @@
 # 与 budget guard 的配合（已应用，2026-12-13）
 
-> **2026-12-13 12:08 更新：本文以下内容描述旧的「硬编码 takeover」方案，已过时。**
-> guard 现已改为感知式：运行时从 tools 注册表读取 `handoff_session` 的 `mode`/`history` enum 与其余参数，由模型自行选择；不再要求 handoff >= 0.8.0，也不再硬编码 `takeover`。
+> **2026-12-13 14:55 更新：本文以下内容描述旧的「硬编码 takeover」方案，已过时。**
+> guard 现已改为感知式：运行时从 tools 注册表读取 `handoff_session` 的 `mode`/`history` enum 与其余参数，由模型自行选择；不再硬编码 `takeover`。
 > 当前实现与验证见 `/Users/garin/.dsh/local-bundles/dsh-budget-guard/README.md` 的 Automatic handoff 段。
-> desktop 已于 2026-12-13 13:02 重启（pid 45088），加载 guard 1.2.0 与 handoff 0.8.0；guard 日志 `plugin-loaded` 时间为 05:02:08Z。
-> 2026-12-13 13:08 已把 handoff 0.9.0 tarball 装进 desktop profile；当前桌面进程仍加载 0.8.0，下次重启后生效。
+> desktop profile 于 2026-12-13 14:55 切到 npm `@garinz/dsh-handoff@0.9.0`，guard 仍是 GitHub `v1.3.0`；当前桌面进程早于变更，重启后同时生效。
 
 本文记录 budget guard 早期如何把自动交接指向 `takeover`，以及 2026-12-13 的隔离验证与本机部署状态。
 

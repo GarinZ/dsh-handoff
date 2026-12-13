@@ -1,6 +1,6 @@
 # takeover 交接模式设计（已实现）
 
-状态：**已实现并验证，0.8.0 尚未 npm publish**。分支 `feat/takeover`，基于 `rollback/official-0.7.4`（7a21a77）；desktop profile 已临时安装 0.8.0 tarball，等 npm 发布后替换为版本依赖。
+状态：**已实现并验证，0.9.0 已发布到 npm 并装进 desktop**（2026-12-13）。分支 `feat/takeover`，基于 `rollback/official-0.7.4`（7a21a77）；desktop profile 已切到 npm `0.9.0`，重启后生效。
 
 ## 1. 要解决的问题
 
@@ -150,15 +150,15 @@
 ## 9. 与 budget guard 的配合
 
 - budget-guard 在 hard 阶段的 `ALLOWED_TOOLS` 已包含 `handoff_session`（`/Users/garin/.dsh/local-bundles/dsh-budget-guard/index.js` 附近）。
-- hard 与 soft 文案已改成：自动交接用 `mode=takeover`，手动 fork 用 `mode=copy`。
-- budget-guard 是本地 link bundle；2026-12-13 已改两行常量并通过 11/11 单测。两行常量的实际文本、隔离 e2e 证据、部署顺序与回滚见 [`budget-guard-integration.md`](budget-guard-integration.md)。必须先升级 handoff >= 0.8.0 再改文案，否则旧版 enum 会拒绝 `takeover`。
+- guard 已改为感知式：运行时从 tools 注册表读取 `handoff_session` 的 `mode`/`history` enum 与其余参数，动态列出能力，由模型选择模式；不再硬编码 `takeover`。
+- 历史方案、隔离 e2e 证据与部署/回滚说明见 [`budget-guard-integration.md`](budget-guard-integration.md)。
 
 ## 10. 发布与回归
 
-1. `package.json` 从 0.7.4 升到 0.8.0（新模式 = minor）。
-2. `npm publish`，然后把 desktop profile 的临时 `file:` 依赖换成 `@garinz/dsh-handoff@0.8.0`。
-3. 回归：`npm test`；旧 copy/move 用例全绿；隔离 DSH_HOME 的 takeover 冒烟；在真实 profile 里手动跑一次 copy（确认完全没变）。
-4. 发布前用 `git diff rollback/official-0.7.4..feat/takeover` 自审，确认默认路径没有行为变化。
+1. 版本从 0.7.4 升到 0.9.0（0.8.0 takeover，0.9.0 会话参数）。
+2. `npm publish` 已执行且 registry 可见；desktop profile 已从 GitHub tag 换成 `@garinz/dsh-handoff@0.9.0`。
+3. 回归：`npm test` 86/86；隔离 DSH_HOME 的 takeover 冒烟；真实 host 冒烟在重启后执行。
+4. 发布前已用 `git diff rollback/official-0.7.4..feat/takeover` 自审默认路径。
 
 ## 11. 默认值确认（2026-12-13）
 
@@ -166,7 +166,7 @@
 2. `takeover` 的 `start_turn` 默认 `true` 且延迟到源 turn/end：用户表示缺少上下文判断“默认 false”的含义，解释后未提出改动，按推荐值保留。
 3. 链深不设限：用户明确要求不设上限。`depth` 仍随 `state.json` 记录并在返回值里展示，但不再触发拒绝；`DSH_HANDOFF_MAX_CHAIN_DEPTH` 已移除。
 
-三项默认值已定。desktop profile 已临时安装 0.8.0，npm publish 仍需用户明确指令与本机 2FA。
+三项默认值已定。0.9.0 已 npm publish 并装进 desktop；重启后生效。
 
 ## 12. 验证结果（2026-12-13）
 
@@ -176,5 +176,5 @@
 - 重复交接 e2e：对 goal 已 paused 且已有后继的源会话再次 takeover，返回 `Error: handoff: 源会话 session-67b8fa93-5329-45b9-9022-59fb3c68db55 已经 takeover 交接给 session-d4a2cd38-538c-48a4-9c5a-cee630f53d54，且它的 goal 仍是 paused。请在后继会话里继续；如果确实要从源会话再交接一次，先在源会话里 resume 这个 goal。`；两次拒绝都没有新增会话目录、没有写 `state.json`。
 - 真实 host 暴露的 bug：`RESULT_SCHEMA.sourceGoal.type: ["object","null"]` 不被 `assertSupportedJsonSchema` 接受，插件在真实环境注册失败（`JsonSchemaError: … type must be a single type string`）。已改为单类型 `object`，无 goal 时省略该字段（提交 `188e9d9`）。
 - 审查后修复（未发布）：延迟启动的 summary 简报先经 `openVisibleTurn` 持久化、turn/end 后只发内存 nudge；`GOAL_AGENT_NOT_LIVE` 通过 live agent 重试；无 goals 服务不写链；记录失败时错误说明后继已建；state 读失败拒绝覆盖、prune 保留最近边的祖先。
-- 提交：`6282b98`（takeover 实现）、`188e9d9`（schema 修复）、`b395a9b`（审查后修复）、`87bd66e`（0.8.0）、`3fe7cf9`（默认值记录）；链深不设限随 `feat/takeover` 最新提交。
-- budget guard 已改并用隔离 web profile 跑通自动 takeover（源 goal paused、子会话收到简报、`state.json` depth 1）；证据见 [`budget-guard-integration.md`](budget-guard-integration.md)。剩余：npm publish、打 tag、把 desktop 的临时 `file:` 依赖换成 0.8.0 版本依赖，按 [`release-plan.md`](release-plan.md) 执行。
+- 提交：`6282b98`（takeover 实现）、`188e9d9`（schema 修复）、`b395a9b`（审查后修复）、`87bd66e`（0.8.0）、`1cd3e63`（npm 安装说明）；链深不设限随 `feat/takeover` 提交。
+- budget guard 已改并用隔离 web profile 跑通自动 takeover（源 goal paused、子会话收到简报、`state.json` depth 1）；证据见 [`budget-guard-integration.md`](budget-guard-integration.md)。剩余：npm registry 可见后切 desktop 依赖并重启，按 [`release-plan.md`](release-plan.md) 执行。

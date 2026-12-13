@@ -2,7 +2,13 @@
 
 0.9.0 在 0.8.0 的 takeover 之上增加「交接时指定后继会话模型」与 `start_turn=false` 静默启动修复。默认行为不变，按 semver 发布 **0.9.0**（minor）。
 
-> **2026-12-13 实际发布**：已改为 GitHub tag/release，**未发布 npm**。`master` = `8a16645`，tag `v0.9.0`，release <https://github.com/GarinZ/dsh-handoff/releases/tag/v0.9.0>。安装命令为 `github:GarinZ/dsh-handoff#v0.9.0`；npm 最新仍是 0.7.4。下方“步骤 5 npm publish”是历史方案，未执行。
+> **2026-12-13 实际发布**：npm `@garinz/dsh-handoff@0.9.0` 已发布并可见（`npm publish --access public`，web 2FA；npm 先返回 HTTP 202，约 3 分钟后 registry 返回 200）。发布物来自提交 `1cd3e63`；tag `v0.9.0` 仍指向 `8a16645`（代码相同，README 差一个安装说明提交），release <https://github.com/GarinZ/dsh-handoff/releases/tag/v0.9.0>。安装首选 `dsh plugin --profile <profile> add @garinz/dsh-handoff@0.9.0`；GitHub tag 保留为备选。
+
+## npm 发布记录
+
+- 2026-12-13 14:52 CST：`npm publish --access public`，web 2FA 授权；npm 返回 `+ @garinz/dsh-handoff@0.9.0`（HTTP 202，扫描/传播中）。
+- 14:54 CST：registry `0.9.0` 可见（HTTP 200）；tarball shasum `13d2c833f771ead871752d09af74de3be19f651e`，integrity `sha512-Yq/nvTVeFDg167r2SQNhPc48Led+udt2VpDGSBilz+Dam9AfH8zJdb1bVNyXz/uCODTXncvJAO4BLXPdhz+vLg==`。
+- 14:55 CST：desktop profile 从 GitHub tag 切到 npm `0.9.0`；`package.json` 精确 `0.9.0`，`node_modules` 0.9.0，lockfile 为 npm integrity；guard 仍是 GitHub `v1.3.0`。
 
 ## 发布前必须满足
 
@@ -15,10 +21,10 @@
 
 ## 分支与版本
 
-- 当前分支 `feat/takeover`，HEAD `cfd6a90`（`feat: let a handoff choose the successor session model`）；基线 `master` = `7a21a77`（origin/master）。
-- `package.json` 版本 `0.9.0`；待打 tag `v0.9.0`。
+- 当前分支 `feat/takeover`，HEAD `1cd3e63`（`docs: recommend npm as the primary install channel`）；`master` 已包含 `1cd3e63`（合并后推送）。
+- `package.json` 版本 `0.9.0`；tag `v0.9.0` 已存在（`8a16645`）。
 - `npm pack` 发布物：16 个文件，含 `lib/takeover.js`、`lib/handoff-state.js`、`lib/visible-turn.js`；`docs/` 不进入 npm 包。
-- 2026-12-13 13:08 本机 desktop profile 已从 `file:/Users/garin/.dsh/local-bundles/garinz-dsh-handoff-0.9.0.tgz` 安装 0.9.0；当前桌面进程（pid 45088，13:02 启动）仍加载 0.8.0，**重启后生效**。npm 发布后应替换为版本依赖。
+- 本机 desktop profile 已于 2026-12-13 14:55 切到 npm `@garinz/dsh-handoff@0.9.0`（`package.json` 精确 `0.9.0`；`node_modules` 0.9.0；lockfile 为 npm integrity）；guard 仍是 GitHub `v1.3.0`。当前运行的桌面进程早于本次变更，**重启后生效**。
 
 ## 步骤
 
@@ -26,18 +32,14 @@
 2. `npm test`，记录通过数。
 3. 确认 `package.json` 的 `version` 为 `0.9.0`。
 4. `git merge --no-ff feat/takeover` 进 `master`，`git push origin master`，`git tag v0.9.0 && git push origin v0.9.0`。
-5. `npm publish --access public`（需要用户本机 2FA/登录，不由 Agent 代做）。
-6. **先在隔离 home 升级并验证**：
-   ```bash
-   DSH_HOME=$T dsh plugin --profile e2eweb add @garinz/dsh-handoff@0.9.0
-   ```
-   起 web profile，确认插件激活无 `JsonSchemaError`；跑一次 copy 与一次 takeover 探针，再用 `start_turn=false` 确认子会话不调用模型。
-7. 升级桌面 profile（用户确认后）：
+5. ✅ `npm publish --access public`（用户本机 web 2FA 授权）；registry 已可见 0.9.0。
+6. ✅ 隔离 home 升级并验证：`DSH_HOME=$T dsh plugin --profile e2eweb add @garinz/dsh-handoff@0.9.0`；web profile 无 `JsonSchemaError`，copy/takeover 探针通过，`start_turn=false` 不调用模型。
+7. ✅ 升级桌面 profile：
    ```bash
    dsh plugin --profile desktop add @garinz/dsh-handoff@0.9.0
    ```
-   重启 DSH（Host 端工具 schema 与插件 bundle 变更需要重启，客户端 UI 热更不适用）。
-8. 升级后 smoke：copy 路径不变；takeover + `history=summary` + `provider/model/reasoning_effort` 能建出指定模型的子会话；`start_turn=false` 不再启动完整回合；源 goal 仍 paused 时重复 takeover 会指回原后继；resume 后再 takeover 允许并再次暂停。
+   当前进程需重启（Host 端工具 schema 与插件 bundle 变更需要重启，客户端 UI 热更不适用）。
+8. ⏳ 重启后 smoke：copy 路径不变；takeover + `history=summary` + `provider/model/reasoning_effort` 能建出指定模型的子会话；`start_turn=false` 不再启动完整回合；源 goal 仍 paused 时重复 takeover 会指回原后继；resume 后再 takeover 允许并再次暂停。
 
 ## 回归清单
 
