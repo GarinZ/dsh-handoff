@@ -2,6 +2,8 @@
 
 0.9.0 在 0.8.0 的 takeover 之上增加「交接时指定后继会话模型」与 `start_turn=false` 静默启动修复。默认行为不变，按 semver 发布 **0.9.0**（minor）。
 
+> **2026-12-13 实际发布**：已改为 GitHub tag/release，**未发布 npm**。`master` = `8a16645`，tag `v0.9.0`，release <https://github.com/GarinZ/dsh-handoff/releases/tag/v0.9.0>。安装命令为 `github:GarinZ/dsh-handoff#v0.9.0`；npm 最新仍是 0.7.4。下方“步骤 5 npm publish”是历史方案，未执行。
+
 ## 发布前必须满足
 
 - 0.8.0 的默认值已确认：模式名 `takeover`；`start_turn` 默认 `true` 且延迟到源 turn/end；链深不设限（用户 2026-12-13 明确要求）。

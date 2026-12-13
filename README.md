@@ -64,12 +64,14 @@ fork 是**事实复制**，不是压缩：源会话如果已经被上下文压�
 ## 安装
 
 ```bash
-# 从 npm
-dsh plugin --profile <profile> add @garinz/dsh-handoff
+# 推荐：GitHub release 标签（最新版）
+dsh plugin --profile <profile> add github:GarinZ/dsh-handoff#v0.9.0
 
-# 或直接从 GitHub
-dsh plugin --profile <profile> add github:GarinZ/dsh-handoff
+# npm 版本可能滞后（当前 0.7.4，不含 takeover）；需要旧版时显式指定版本
+dsh plugin --profile <profile> add @garinz/dsh-handoff@0.7.4
 ```
+
+升级时重新 add 新的标签即可；固定标签下 `dsh plugin update` 只会报告 `Already up to date`。
 
 从本地检出的源码安装：
 
@@ -79,9 +81,9 @@ dsh plugin --profile <profile> add /path/to/dsh-handoff
 dsh plugin --profile desktop add .
 ```
 
-宿主半热加载，装完即可用；不需要客户端插件，因此也不用刷新页面。
+安装或升级后重启 DSH，让新的服务端 bundle 与客户端插件一起生效；已运行的进程不会热加载。
 
-> 仓库：<https://github.com/GarinZ/dsh-handoff> · npm：<https://www.npmjs.com/package/@garinz/dsh-handoff>
+> 仓库：<https://github.com/GarinZ/dsh-handoff> · 发布：<https://github.com/GarinZ/dsh-handoff/releases> · npm：<https://www.npmjs.com/package/@garinz/dsh-handoff>（可能滞后）
 
 ## 使用
 
