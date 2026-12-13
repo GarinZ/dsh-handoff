@@ -5,13 +5,13 @@ takeover 是向后兼容的新模式：默认仍是 `copy`，`move` 与 `history
 ## 发布前必须满足
 
 - 用户在三个默认值上确认：模式名 `takeover`、takeover 默认延迟启动、链深上限 20。（未确认前只准备，不发布。）
-- `cd /Users/garin/Project/llm/dsh-handoff && npm test` 全绿；当前基线 72 tests / 70 pass / 2 cancelled（`test/visible-turn.test.mjs:125`、`:143` 为改动前既有）。
+- `cd /Users/garin/Project/llm/dsh-handoff && npm test` 全绿；当前基线 77 tests / 75 pass / 2 cancelled（`test/visible-turn.test.mjs:125`、`:143` 为改动前既有）。
 - 隔离 DSH_HOME 的 web profile e2e 已通过：源 goal active→paused、`sourceStopped: true`、子会话创建、`state.json` depth 1。
 - README、`docs/takeover-design.md`、`docs/budget-guard-integration.md` 与代码一致。
 
 ## 分支与版本
 
-- 当前分支 `feat/takeover`，HEAD `f975336`；基线 `master` = `7a21a77`（origin/master）。
+- 当前分支 `feat/takeover`，HEAD `b395a9b`（含审查后修复）；基线 `master` = `7a21a77`（origin/master）。
 - 版本从 `0.7.4` 升到 `0.8.0`；打 tag `v0.8.0`。
 
 ## 步骤
