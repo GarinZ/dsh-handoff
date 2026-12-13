@@ -7,6 +7,7 @@ takeover 是向后兼容的新模式：默认仍是 `copy`，`move` 与 `history
 - 默认值已确认：模式名 `takeover`；`start_turn` 默认 `true` 且延迟到源 turn/end；链深不设限（用户 2026-12-13 明确要求）。发布执行仍等用户明确指令。
 - `cd /Users/garin/Project/llm/dsh-handoff && npm test` 全绿；当前基线 76 tests / 74 pass / 2 cancelled（`test/visible-turn.test.mjs:125`、`:143` 为改动前既有）。
 - 隔离 DSH_HOME 的 web profile e2e 已通过：源 goal active→paused、`sourceStopped: true`、子会话创建、`state.json` depth 1。
+- budget guard 已把 soft/root-hard 文案指向 takeover，guard 单测 11/11；隔离 web profile 的自动交接 e2e 已触发真实 takeover（见 `docs/budget-guard-integration.md`）。
 - README、`docs/takeover-design.md`、`docs/budget-guard-integration.md` 与代码一致。
 
 ## 分支与版本
@@ -14,6 +15,7 @@ takeover 是向后兼容的新模式：默认仍是 `copy`，`move` 与 `history
 - 当前分支 `feat/takeover`，已含审查后修复与 `chore(release): 0.8.0`；基线 `master` = `7a21a77`（origin/master）。
 - 版本已从 `0.7.4` 升到 `0.8.0`；待打 tag `v0.8.0`。
 - 已用 `npm pack` 验证发布物：16 个文件，含 `lib/takeover.js` 与 `lib/handoff-state.js`；0.8.0 tarball 安装进隔离 web profile 后能正常启动。
+- 2026-12-13 11:44 本机 desktop profile 已从该 tarball 临时安装 0.8.0（`file:/Users/garin/.dsh/local-bundles/garinz-dsh-handoff-0.8.0.tgz`），用于让已改的 guard 文案在重启后自洽；npm 发布后应替换为版本依赖。
 
 ## 步骤
 
