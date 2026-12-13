@@ -11,6 +11,8 @@
 
 源会话的日志不会被改写：`copy`（默认）完全不动源会话；`takeover` 只暂停源会话的 goal，让它在交接后不再自动续跑；`move` 则是把当前会话本身迁走。
 
+新会话还可以带自己的 `provider` / `model` / `reasoning_effort` / `agent_preset`：交接可以把工作交给另一个模型（例如从推理模型换到便宜的快模型），也可以只换思考等级。这些参数只作用于新会话，**不会改用户的默认模型**。
+
 不需要点按钮，也不需要退出重开——你对 Agent 说一句：
 
 > 把这个会话交接给 ~/Project/foo，新会话里写清楚我们做到哪了
@@ -167,7 +169,11 @@ Agent 会调用：
   "summary": "## 目标\n…\n## 决策\n…\n## 已完成\n…\n## 剩余\n…\n## 关键上下文\n…\n## 下一步\n…",
   "history": "full",
   "title": "可选：给新会话一个能认出来的标题",
-  "start_turn": false
+  "start_turn": false,
+  "provider": "可选：deepseek",
+  "model": "可选：deepseek-chat",
+  "reasoning_effort": "可选：high",
+  "agent_preset": "可选，仅 history=summary：reviewer"
 }
 ```
 
@@ -176,6 +182,8 @@ Agent 会调用：
 - `history`：`full`（默认）复制完整历史；`summary` 不复制任何事件，只开一个带简报的空白会话。
 - `title`：可选，避免目标工作区里出现两个同名会话。
 - `start_turn`：为 `true` 时在新会话里跑一轮（它会读到简报并回应）。`copy`/`move` 下默认 `false`（只记录，不消耗模型调用）；`takeover` 下默认 `true`，但会**等到源会话当前回合结束**才投递，避免同一个 worktree 出现两个 writer。
+- `provider` / `model` / `reasoning_effort`：给**新会话**指定模型与思考等级。只给 `model` 时，插件会在所有 provider 里反查；唯一命中就用它，多个命中会报错并列出候选，要求显式传 `provider`。只给 `reasoning_effort` 时保留新会话继承到的模型、只换思考等级。参数在创建会话前用 `llm.resolveCallConfig` 校验，因此无效组合不会留下半成品；应用时直接写新会话的 `model/selection`，不走 `sessionController.selectModel`，所以**不会改你的默认模型**。`mode: "move"` 不接受这些参数（迁移的是当前会话本身）。
+- `agent_preset`：只对 `history: "summary"` 生效，作为 `create()` 的参数决定新会话挂哪个 agent preset；`history: "full"` 的 fork 继承源会话的 preset，传了会直接报错。
 - `mode`：`copy`（默认）复制出一个新会话，原会话不动；`move` 把**当前会话本身**在回合结束后迁到目标工作区（id 不变、历史全保留），并在新位置写入简报——适合「这个对话本身就该在那边继续」。`move` 只能搭配 `history: "full"`。`takeover` 复制出新会话，并在创建它之前**暂停源会话的 goal**（`goals.pause`），让源 goal 不再自动续跑、交接链不再分叉出第二个 root。返回 `sourceStopped: true` 与 `sourceGoal: {id, phaseBefore, phaseAfter}`；链深记录在 `~/.dsh/handoff/state.json`，指连续 takeover 的代数（A→B 为 1 层，B→C 为 2 层），与 budget guard 的步数/token 上限无关；链深**不设上限**，只记录实际深度。没有 goals 服务时降级为 `copy` 并在 `note` 里说明。`takeover` 不能与 `move` 同用。
 
 对工作量的兜底：会话里连一问一答都没有时，工具会直接拒绝（`这次会话还没有可交接的对话`），免得留下一个空壳会话。
@@ -207,7 +215,8 @@ Agent 会调用：
 - **损坏保护**：存储迁移先写临时目录、读回校验，再改内存态与账本；任一步失败都会回滚并保留原会话。
 - **`mode: "move"`（beta）**：迁移推迟到当前回合结束（`turn/end`）执行，避免在工具调用中途改写正在写入的日志；工具当时只返回 `queued: true`。如果目标路径与当前工作区相同，则只补写简报、不搬文件。
 - **`takeover` 的所有权语义**：pause 发生在后继创建之前；创建/写简报/记录链深任一步失败时，只要后继还没创建就把源 goal 恢复；后继已创建则保持 paused，错误里给出后继 id，避免源 goal 自动续跑后与子会话并行写同一目录。同一源仍有 paused 的 goal 且已存在后继时拒绝重复交接，并指回原后继。
-- **交接链状态**：`~/.dsh/handoff/state.json`（`DSH_HANDOFF_STATE_DIR` 覆盖；默认跟随 `DSH_HOME`），按后继会话 id 记录 `{from, at, rootId, depth}`，原子写、保留 30 天内最近 1000 条。`copy`/`move` 也会记录，但只有 `takeover` 检查上限。
+- **交接链状态**：`~/.dsh/handoff/state.json`（`DSH_HANDOFF_STATE_DIR` 覆盖；默认跟随 `DSH_HOME`），按后继会话 id 记录 `{from, at, rootId, depth}`，原子写、保留 30 天内最近 1000 条。`copy`/`move` 也会记录；链深只用于观测与重复交接判断，**不设上限**。
+- **模型参数的应用时机**：模型在创建新会话之后、写简报/开第一轮之前应用；如果新会话已经建出来但 agent 尚未上线或不能切模型，错误里会给出新会话 id，源 goal 保持 paused（takeover 时），不会为了回滚而让源会话重新自动续跑。
 - **降级路径**：profile 不提供 `goals` 服务（如 headless/sdk）时，`takeover` 等同 `copy`，返回 `sourceStopped: false` 并说明原因——没有 goal 就没有自动续跑的驱动，交接仍然安全。源会话本来就没有 goal（或 goal 已 paused/complete）时仍返回 `sourceStopped: true` 并说明没有可暂停的 goal。
 
 ## 已知边界

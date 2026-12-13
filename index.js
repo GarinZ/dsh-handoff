@@ -19,6 +19,10 @@
  *
  * In both modes the brief is appended as the new session's first message, and
  * the source session is never modified.
+ *
+ * A successor can also be pinned to its own provider/model/reasoning effort
+ * (and, for summary, an agent preset). The selection is applied to the child
+ * agent only — never to the user's default model.
  */
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -88,6 +92,26 @@ const PARAMETERS = {
         "move relocates THIS session into the target workspace at the end of the current turn — same id, history kept — and records the brief before it goes; use it only when the user wants this conversation itself to continue elsewhere. " +
         "takeover pauses THIS session's goal before the successor is created, so the source does not keep auto-continuing in parallel; use it for automatic/budget handoffs and whenever exactly one session should own the work. Manual forks that must keep the source alive should use copy."
     },
+    provider: {
+      type: "string",
+      description:
+        "Model provider id for the new session (for example deepseek or google). With model, selects the successor's model. Requires model; omit provider when model is unique across providers. Only applies to copy/takeover, never to move."
+    },
+    model: {
+      type: "string",
+      description:
+        "Model id for the new session's first turn and later turns. Without provider, the tool looks the model up across providers and refuses when it is ambiguous. Applies only to the newly created session — it does not change the user's default model. Only for copy/takeover."
+    },
+    reasoning_effort: {
+      type: "string",
+      description:
+        "Reasoning effort (thinking level) for the new session, such as minimal/low/medium/high. With model it validates the pair; on its own it keeps the successor's inherited model and only changes the effort. Only for copy/takeover."
+    },
+    agent_preset: {
+      type: "string",
+      description:
+        "Agent preset for a history=summary successor. A history=full fork inherits the source preset and cannot be changed, so this is refused there. Only for copy/takeover with history=summary."
+    },
     title: {
       type: "string",
       description:
@@ -132,6 +156,17 @@ const RESULT_SCHEMA = {
         depth: { type: "number" }
       }
     },
+    model: {
+      type: "object",
+      additionalProperties: false,
+      required: ["provider", "model"],
+      properties: {
+        provider: { type: "string" },
+        model: { type: "string" },
+        reasoningEffort: { type: "string" }
+      }
+    },
+    agentPreset: { type: "string" },
     title: { type: "string" },
     copiedEvents: { type: "number" },
     briefAttached: { type: "boolean" },
@@ -435,6 +470,138 @@ export function apply(ctx) {
     throw new Error(`${reason}${suffix}`);
   };
 
+  /** Read one optional string parameter, refusing blanks instead of guessing. */
+  const readSessionOption = (args, key) => {
+    const value = args?.[key];
+    if (value === undefined) return undefined;
+    if (typeof value !== "string" || value.trim().length === 0) {
+      throw new Error(`handoff: \`${key}\` must be a non-empty string when provided`);
+    }
+    return value.trim();
+  };
+
+  /**
+   * Validate the successor-session options before anything is paused or created.
+   * A model without a provider is looked up across the providers the host knows;
+   * an ambiguous id is refused rather than guessed. effort-only is resolved
+   * later against the successor's own inherited selection, because a fork does
+   * not inherit the source session's model.
+   */
+  const resolveSessionOptions = async ({ args, mode, history }) => {
+    const provider = readSessionOption(args, "provider");
+    const model = readSessionOption(args, "model");
+    const reasoningEffort = readSessionOption(args, "reasoning_effort");
+    const preset = readSessionOption(args, "agent_preset");
+    const requested = provider !== undefined || model !== undefined || reasoningEffort !== undefined;
+
+    if (mode === "move" && (requested || preset !== undefined)) {
+      throw new Error(
+        "handoff: mode=move 迁移的是当前会话本身，不是新建会话，所以不能同时指定 provider / model / reasoning_effort / agent_preset。" +
+        "请改用 mode=copy 或 mode=takeover 来创建一个使用指定模型或 preset 的后继会话。"
+      );
+    }
+    if (preset !== undefined && history === "full") {
+      throw new Error(
+        "handoff: history=full 的 fork 会继承源会话的 agent preset，无法在交接时更换。" +
+        "要指定 agent_preset，请改用 history=summary（新会话从简报开始，preset 在创建时生效）。"
+      );
+    }
+    if (provider !== undefined && model === undefined) {
+      throw new Error("handoff: 只给了 provider 而没有 model。请同时指定 model，或用 model 让工具反查 provider。");
+    }
+    if (!requested) return { preset, requested: false };
+
+    let resolvedProvider = provider;
+    const llm = ctx.get("llm", false);
+    if (resolvedProvider === undefined && model !== undefined) {
+      if (llm === undefined || typeof llm.listProviders !== "function" || typeof llm.listModels !== "function") {
+        throw new Error(
+          `handoff: 只给了 model "${model}"，但这个 host 没有暴露 llm 服务，无法反查它属于哪个 provider。请显式传 provider。`
+        );
+      }
+      const providers = await llm.listProviders();
+      const matches = [];
+      for (const entry of Array.isArray(providers) ? providers : []) {
+        const id = typeof entry === "string" ? entry : entry?.id;
+        if (typeof id !== "string" || id.length === 0) continue;
+        let models;
+        try {
+          models = await llm.listModels(id);
+        } catch {
+          continue;
+        }
+        const found = (Array.isArray(models) ? models : []).some((candidate) => {
+          const modelId = typeof candidate === "string" ? candidate : candidate?.id;
+          return modelId === model;
+        });
+        if (found) matches.push(id);
+      }
+      if (matches.length === 0) {
+        throw new Error(`handoff: 没有找到 model "${model}"。请检查模型 id，或显式传 provider。`);
+      }
+      if (matches.length > 1) {
+        throw new Error(
+          `handoff: model "${model}" 同时出现在多个 provider 下（${matches.join(", ")}）；请显式传 provider 来消除歧义。`
+        );
+      }
+      resolvedProvider = matches[0];
+    }
+
+    if (model !== undefined && typeof llm?.resolveCallConfig === "function") {
+      await llm.resolveCallConfig({
+        provider: resolvedProvider,
+        model,
+        ...(reasoningEffort === undefined ? {} : { reasoningEffort })
+      });
+    }
+    return { preset, requested: true, provider: resolvedProvider, model, reasoningEffort };
+  };
+
+  /** Wait briefly for the loop to mount the successor's agent. */
+  const waitForChildAgent = async (sessionId) => {
+    const deadline = Date.now() + 1000;
+    for (;;) {
+      const agent = ctx.agents?.get?.(sessionId);
+      if (agent !== undefined) return agent;
+      if (Date.now() >= deadline) return undefined;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  };
+
+  /**
+   * Apply the selected model to the successor only. Deliberately not
+   * controller.selectModel: that also saves the selection as the user's default
+   * model, which a handoff must not change.
+   */
+  const applySessionModel = async (childId, options) => {
+    if (!options.requested) return undefined;
+    const agent = await waitForChildAgent(childId);
+    if (agent === undefined) {
+      throw new Error(
+        `handoff: 新会话 ${childId} 已创建，但它的 agent 还没有上线，无法应用指定的模型/思考等级。` +
+        "请稍后在那个会话里手动选择，或稍后重试。"
+      );
+    }
+    const current = typeof agent.model?.current === "function" ? agent.model.current() : undefined;
+    const provider = options.provider ?? current?.provider;
+    const model = options.model ?? current?.model;
+    if (typeof provider !== "string" || typeof model !== "string") {
+      throw new Error(`handoff: 新会话 ${childId} 没有可用的模型选择，无法应用指定的模型/思考等级。`);
+    }
+    if (typeof agent.model?.select !== "function") {
+      throw new Error(`handoff: 新会话 ${childId} 的 agent 不支持切换模型。`);
+    }
+    const selection = {
+      provider,
+      model,
+      ...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort })
+    };
+    const llm = ctx.get("llm", false);
+    if (typeof llm?.resolveCallConfig === "function") await llm.resolveCallConfig(selection);
+    await agent.model.select(selection);
+    return selection;
+  };
+
   /**
    * summary-only handoff: a blank session in the target workspace, plus the brief.
    *
@@ -444,14 +611,18 @@ export function apply(ctx) {
    */
   const handoffSummaryOnly = async ({
     controller, workspace, workspaceCreated, source, sourceId, summary, args, exec,
-    mode, startTurn, takeover, takeoverFields, extraNote
+    mode, startTurn, takeover, takeoverFields, extraNote, sessionOptions
   }) => {
-    const created = await controller.create({ workspaceId: workspace.id });
+    const created = await controller.create({
+      workspaceId: workspace.id,
+      ...(sessionOptions.preset === undefined ? {} : { agentPreset: sessionOptions.preset })
+    });
     const childId = created?.sessionId;
     if (typeof childId !== "string" || childId.length === 0) {
       throw new Error("handoff: the session controller did not return a new session id");
     }
     if (takeover !== undefined) await recordTakeoverChild(takeover, childId);
+    const appliedModel = await applySessionModel(childId, sessionOptions);
 
     let appliedTitle;
     const requestedTitle = typeof args?.title === "string" ? args.title.trim() : "";
@@ -524,6 +695,8 @@ export function apply(ctx) {
       workspaceCreated,
       history: "summary",
       ...(takeover === undefined ? { mode } : takeoverFields),
+      ...(appliedModel === undefined ? {} : { model: appliedModel }),
+      ...(sessionOptions.preset === undefined ? {} : { agentPreset: sessionOptions.preset }),
       ...(appliedTitle === undefined ? {} : { title: appliedTitle }),
       ...(queued ? { queued: true } : {}),
       briefAttached,
@@ -580,7 +753,8 @@ export function apply(ctx) {
       "With history=summary nothing is copied: the new session starts from your brief alone, which is the right choice when this conversation is already too large to carry (a fork inherits the source's context pressure, so a saturated session handed off with full history can leave the new session unable to continue). " +
       "Use it whenever the user wants to continue this work somewhere else: 交接 / 转交 / 迁移 / 搬到 / 复制到 / 换个工作区继续 / move & continue in another repo / hand this off to another project / start a new session there with everything. " +
       "Prefer it over manually copying files, re-explaining the context, or telling the user to start a blank session: those lose the history this tool carries. " +
-      "The new session is created live — no restart needed; the user just opens it from the target workspace in the sidebar.",
+      "The new session is created live — no restart needed; the user just opens it from the target workspace in the sidebar. " +
+      "The successor can run on a different model: pass provider/model/reasoning_effort (and agent_preset with history=summary) to pin the new session only — the user's default model is never changed. This is how a handoff can move remaining work to a cheaper or different model.",
     parameters: PARAMETERS,
     output: { schema: RESULT_SCHEMA, render: renderValue },
     presentCall(args) {
@@ -625,6 +799,8 @@ export function apply(ctx) {
           );
         }
       }
+
+      const sessionOptions = await resolveSessionOptions({ args, mode, history });
 
       let takeover;
       if (mode === "takeover") {
@@ -717,7 +893,7 @@ export function apply(ctx) {
         try {
           return await handoffSummaryOnly({
             controller, workspace, workspaceCreated, source, sourceId, summary, args, exec,
-            mode, startTurn, takeover, takeoverFields, extraNote
+            mode, startTurn, takeover, takeoverFields, extraNote, sessionOptions
           });
         } catch (error) {
           return await abortTakeover(takeover, error);
@@ -738,6 +914,7 @@ export function apply(ctx) {
         throw new Error("handoff: the session controller did not return a forked session id");
       }
       if (takeover !== undefined) await recordTakeoverChild(takeover, childId);
+      const appliedModel = await applySessionModel(childId, sessionOptions);
 
       let child = ctx.sessions.get(childId);
       if (child !== undefined) {
@@ -825,6 +1002,8 @@ export function apply(ctx) {
         workspaceCreated: workspaceCreated || relocated.workspace.created === true,
         history: "full",
         ...(takeover === undefined ? { mode } : takeoverFields),
+        ...(appliedModel === undefined ? {} : { model: appliedModel }),
+        ...(sessionOptions.preset === undefined ? {} : { agentPreset: sessionOptions.preset }),
         ...(copiedEvents === undefined ? {} : { copiedEvents }),
         ...(appliedTitle === undefined ? {} : { title: appliedTitle }),
         ...(queued ? { queued: true } : {}),

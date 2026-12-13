@@ -107,16 +107,18 @@ const fakeGoals = ({ phase = "active", revision = 8, missing = false, none = fal
 };
 
 const makeController = (hooks = {}) => {
-  const calls = { created: 0, forked: 0, prompts: [], renames: [] };
+  const calls = { created: 0, forked: 0, createRequests: [], forkRequests: [], prompts: [], renames: [] };
   return {
     calls,
-    async create() {
+    async create(request) {
       calls.created += 1;
+      calls.createRequests.push(request);
       if (hooks.onCreate !== undefined) await hooks.onCreate();
       return { sessionId: "session-child" };
     },
-    async fork() {
+    async fork(request) {
       calls.forked += 1;
+      calls.forkRequests.push(request);
       return { sessionId: "session-child" };
     },
     async prompt(request) {
@@ -134,12 +136,14 @@ const makeEnv = ({
   goals,
   controller,
   agents,
+  llm,
   source = fakeSession(),
   child = fakeSession({ id: "session-child" }),
 } = {}) => {
   const liveAgent = { id: source.id, session: source };
   const host = makeHost({
     ...(goals === undefined ? {} : { goals }),
+    ...(llm === undefined ? {} : { llm }),
     agents: agents === undefined ? { get: (id) => (id === source.id ? liveAgent : undefined) } : agents,
     sessionController: controller,
     workspaceRegistry: registry(),
@@ -533,6 +537,192 @@ test("the state store follows DSH_HOME when no explicit dir is set", async () =>
   }
 });
 
+
+/** A tiny llm service: provider list, per-provider models, and call validation. */
+const fakeLlm = ({ providers = [], models = {}, fail } = {}) => {
+  const calls = { listProviders: 0, listModels: [], resolved: [] };
+  return {
+    calls,
+    async listProviders() {
+      calls.listProviders += 1;
+      return providers;
+    },
+    async listModels(provider) {
+      calls.listModels.push(provider);
+      return models[provider] ?? [];
+    },
+    async resolveCallConfig(selection) {
+      calls.resolved.push(selection);
+      if (fail !== undefined) throw fail;
+      return selection;
+    },
+  };
+};
+
+/** A successor agent whose model selection can be inspected and replaced. */
+const fakeModelAgent = (id, selection) => {
+  let current = { ...selection };
+  const calls = [];
+  return {
+    id,
+    calls,
+    get selection() { return current; },
+    model: {
+      current: () => current,
+      async select(next) {
+        calls.push(next);
+        current = { ...next };
+        return next;
+      },
+    },
+  };
+};
+
+const childAgents = (childAgent) => ({ get: (id) => (id === childAgent.id ? childAgent : undefined) });
+
+test("copy applies an explicit provider, model, and effort before the first prompt", async (t) => {
+  const dir = await freshStateDir();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const llm = fakeLlm({
+    providers: [{ id: "deepseek" }, { id: "google" }],
+    models: { deepseek: [{ id: "deepseek-chat" }], google: [{ id: "gemini-pro" }] },
+  });
+  const childAgent = fakeModelAgent("session-child", { provider: "deepseek", model: "deepseek-chat" });
+  let seenAtPrompt;
+  const controller = makeController({ onPrompt: async () => { seenAtPrompt = childAgent.selection; } });
+  const { run } = makeEnv({ controller, llm, agents: childAgents(childAgent) });
+
+  const result = await run({
+    mode: "copy", history: "summary", start_turn: true,
+    provider: "google", model: "gemini-pro", reasoning_effort: "high",
+  });
+  assert.deepEqual(result.model, { provider: "google", model: "gemini-pro", reasoningEffort: "high" });
+  assert.deepEqual(seenAtPrompt, { provider: "google", model: "gemini-pro", reasoningEffort: "high" });
+  assert.ok(llm.calls.resolved.some((entry) => entry.provider === "google" && entry.model === "gemini-pro"));
+});
+
+test("a model without a provider is resolved when exactly one provider owns it", async (t) => {
+  const dir = await freshStateDir();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const llm = fakeLlm({
+    providers: [{ id: "deepseek" }, { id: "google" }],
+    models: { deepseek: [{ id: "deepseek-chat" }], google: [{ id: "gemini-pro" }] },
+  });
+  const childAgent = fakeModelAgent("session-child", { provider: "deepseek", model: "deepseek-chat" });
+  const controller = makeController();
+  const { run } = makeEnv({ controller, llm, agents: childAgents(childAgent) });
+
+  const result = await run({ mode: "copy", history: "summary", start_turn: true, model: "gemini-pro" });
+  assert.deepEqual(result.model, { provider: "google", model: "gemini-pro" });
+  assert.deepEqual(llm.calls.listModels, ["deepseek", "google"]);
+});
+
+test("an ambiguous model without a provider is refused before anything is created", async (t) => {
+  const dir = await freshStateDir();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const llm = fakeLlm({
+    providers: [{ id: "deepseek" }, { id: "google" }],
+    models: { deepseek: [{ id: "shared" }], google: [{ id: "shared" }] },
+  });
+  const childAgent = fakeModelAgent("session-child", { provider: "deepseek", model: "deepseek-chat" });
+  const controller = makeController();
+  const { run } = makeEnv({ controller, llm, agents: childAgents(childAgent) });
+
+  await assert.rejects(
+    () => run({ mode: "copy", history: "summary", start_turn: true, model: "shared" }),
+    /多个 provider/
+  );
+  assert.equal(controller.calls.created, 0);
+});
+
+test("an unsupported model or effort is refused before the successor is created", async (t) => {
+  const dir = await freshStateDir();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const llm = fakeLlm({
+    providers: [{ id: "deepseek" }],
+    models: { deepseek: [{ id: "deepseek-chat" }] },
+    fail: Object.assign(new Error("UNSUPPORTED_REASONING_EFFORT"), { code: "UNSUPPORTED_REASONING_EFFORT" }),
+  });
+  const childAgent = fakeModelAgent("session-child", { provider: "deepseek", model: "deepseek-chat" });
+  const controller = makeController();
+  const { run } = makeEnv({ controller, llm, agents: childAgents(childAgent) });
+
+  await assert.rejects(
+    () => run({ mode: "copy", history: "summary", start_turn: true, provider: "deepseek", model: "deepseek-chat", reasoning_effort: "impossible" }),
+    /UNSUPPORTED_REASONING_EFFORT/
+  );
+  assert.equal(controller.calls.created, 0);
+});
+
+test("effort-only keeps the successor's inherited model and changes only the effort", async (t) => {
+  const dir = await freshStateDir();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const llm = fakeLlm();
+  const childAgent = fakeModelAgent("session-child", { provider: "deepseek", model: "deepseek-reasoner", reasoningEffort: "low" });
+  const controller = makeController();
+  const { run } = makeEnv({ controller, llm, agents: childAgents(childAgent) });
+
+  const result = await run({ mode: "copy", history: "summary", start_turn: true, reasoning_effort: "high" });
+  assert.deepEqual(result.model, { provider: "deepseek", model: "deepseek-reasoner", reasoningEffort: "high" });
+  assert.deepEqual(childAgent.selection, { provider: "deepseek", model: "deepseek-reasoner", reasoningEffort: "high" });
+});
+
+test("agent_preset is passed to a summary-only create and reported", async (t) => {
+  const dir = await freshStateDir();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const controller = makeController();
+  const { run } = makeEnv({ controller });
+
+  const result = await run({ mode: "copy", history: "summary", start_turn: true, agent_preset: "reviewer" });
+  assert.equal(controller.calls.createRequests[0].agentPreset, "reviewer");
+  assert.equal(result.agentPreset, "reviewer");
+});
+
+test("agent_preset is refused for a full fork, which inherits the source preset", async (t) => {
+  const dir = await freshStateDir();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const controller = makeController();
+  const { run } = makeEnv({ controller });
+
+  await assert.rejects(
+    () => run({ mode: "copy", history: "full", start_turn: true, agent_preset: "reviewer" }),
+    /history=full.*agent preset/s
+  );
+  assert.equal(controller.calls.forked, 0);
+});
+
+test("move refuses successor model options and a lone provider", async (t) => {
+  const dir = await freshStateDir();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const controller = makeController();
+  const { run } = makeEnv({ controller });
+
+  await assert.rejects(
+    () => run({ mode: "move", provider: "deepseek", model: "deepseek-chat" }),
+    /mode=move/
+  );
+  await assert.rejects(
+    () => run({ mode: "copy", history: "summary", start_turn: true, provider: "deepseek" }),
+    /只给了 provider 而没有 model/
+  );
+  assert.equal(controller.calls.created, 0);
+});
+
+test("a successor that cannot switch models stays created and leaves the source paused", async (t) => {
+  const dir = await freshStateDir();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const goals = fakeGoals();
+  const brokenAgent = { id: "session-child", model: { current: () => ({ provider: "deepseek", model: "deepseek-chat" }) } };
+  const controller = makeController();
+  const { run } = makeEnv({ goals, controller, agents: childAgents(brokenAgent) });
+
+  await assert.rejects(
+    () => run({ mode: "takeover", history: "summary", provider: "deepseek", model: "deepseek-chat" }),
+    /不支持切换模型[\s\S]*新会话 session-child 已创建/
+  );
+  assert.equal(goals.phase, "paused", "the source stays paused once a successor exists");
+  assert.equal(goals.calls.some((call) => call.op === "resume"), false);
+});
 test("a failed deferred start keeps a summary brief in memory instead of appending it", async (t) => {
   const dir = await freshStateDir();
   t.after(() => rm(dir, { recursive: true, force: true }));
