@@ -11,14 +11,15 @@ takeover 是向后兼容的新模式：默认仍是 `copy`，`move` 与 `history
 
 ## 分支与版本
 
-- 当前分支 `feat/takeover`，HEAD `b395a9b`（含审查后修复）；基线 `master` = `7a21a77`（origin/master）。
-- 版本从 `0.7.4` 升到 `0.8.0`；打 tag `v0.8.0`。
+- 当前分支 `feat/takeover`，已含审查后修复与 `chore(release): 0.8.0`；基线 `master` = `7a21a77`（origin/master）。
+- 版本已从 `0.7.4` 升到 `0.8.0`；待打 tag `v0.8.0`。
+- 已用 `npm pack` 验证发布物：16 个文件，含 `lib/takeover.js` 与 `lib/handoff-state.js`；0.8.0 tarball 安装进隔离 web profile 后能正常启动。
 
 ## 步骤
 
 1. 代码冻结：确认没有未提交改动（`git status --short` 为空）。
 2. `npm test`，记录通过数。
-3. 把 `package.json` 的 `version` 改为 `0.8.0`，提交 `chore(release): 0.8.0`。
+3. （已完成）`package.json` 的 `version` 为 `0.8.0`，随 `chore(release): 0.8.0` 提交。
 4. `git merge --no-ff feat/takeover` 进 `master`，`git push origin master`，`git tag v0.8.0 && git push origin v0.8.0`。
 5. `npm publish --access public`（需要用户本机 2FA/登录，不由 Agent 代做）。
 6. **先在隔离 home 升级并验证**：
@@ -42,7 +43,7 @@ takeover 是向后兼容的新模式：默认仍是 `copy`，`move` 与 `history
 | move + full | 行为与 0.7.4 一致，返回 `queued: true` |
 | takeover + summary | 源 goal paused，子会话创建，`state.json` depth+1 |
 | takeover + start_turn=false | 源 goal paused，子会话不被自动启动 |
-| takeover 无 goal | `sourceStopped:false`，等同 copy |
+| takeover 无 goal | 不 pause，`sourceStopped:true`，note 说明没有可暂停的 goal |
 | takeover 无 goals 服务 | 降级 copy 并说明 |
 | 链深 21 | 拒绝且不创建会话 |
 | 重复交接（源仍 paused） | 拒绝并给出原后继 id |
