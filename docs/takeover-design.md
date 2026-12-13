@@ -172,6 +172,8 @@
 
 - 单元测试：`npm test` → 72 tests / 70 pass / 0 fail / 2 cancelled（`test/visible-turn.test.mjs:125`、`:143` 为改动前既有）。
 - 隔离 DSH_HOME（`/tmp/dsh-e2e.RitT53`，web profile `e2eweb`，插件 link 安装）真实 e2e：源会话 `session-67b8fa93` 创建 goal 后调用 `handoff_session(mode=takeover, history=summary, start_turn=false)`，返回 `mode=takeover, sourceStopped=true, sourceGoal={phaseBefore:"active", phaseAfter:"paused"}, chain={rootId:源会话, depth:1, maxDepth:20}`；子会话 `session-d4a2cd38` 创建且未被自动启动；`state.json` 键为子会话、`depth:1`；UI 显示「已暂停的目标」。
+- 链深拒绝 e2e（同一隔离环境）：在 `state.json` 给探针会话预置 `depth: 20` 后再调用 takeover，真实 host 直接拒绝、未创建会话：`Error: handoff: 这次 takeover 会成为第 21 层交接链（根会话 session-0daee0b7-3ef7-4729-93a9-82705ad991f9，上限 20）。继续交接只会让链无限变长；请在当前最新的会话里继续工作，或显式用 mode="copy" 开一条独立分支（copy 不会停止源会话）。`
+- 重复交接 e2e：对 goal 已 paused 且已有后继的源会话再次 takeover，返回 `Error: handoff: 源会话 session-67b8fa93-5329-45b9-9022-59fb3c68db55 已经 takeover 交接给 session-d4a2cd38-538c-48a4-9c5a-cee630f53d54，且它的 goal 仍是 paused。请在后继会话里继续；如果确实要从源会话再交接一次，先在源会话里 resume 这个 goal。`；两次拒绝都没有新增会话目录、没有写 `state.json`。
 - 真实 host 暴露的 bug：`RESULT_SCHEMA.sourceGoal.type: ["object","null"]` 不被 `assertSupportedJsonSchema` 接受，插件在真实环境注册失败（`JsonSchemaError: … type must be a single type string`）。已改为单类型 `object`，无 goal 时省略该字段（提交 `188e9d9`）。
 - 提交：`6282b98`（takeover 实现）、`188e9d9`（schema 修复）。
 - 待办：用户对 §11 三项的确认；budget guard 文案与发布按 [`budget-guard-integration.md`](budget-guard-integration.md)、[`release-plan.md`](release-plan.md) 执行。
