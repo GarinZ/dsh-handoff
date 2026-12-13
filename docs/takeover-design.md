@@ -47,7 +47,7 @@
 
 1. 校验 target/summary/session（现有逻辑不变）。
 2. 解析 workspace（现有 `resolveTarget`）。
-3. 读 chain 状态，先做**链深检查**；超上限立即抛错，不创建任何会话、不暂停 goal。
+3. 读 chain 状态，记录当前 root/depth；链深不设限，检查后直接继续。
 4. `ctx.get("goals", false)`：拿不到 goals 服务时降级为旧 copy 行为，返回 `sourceStopped=false` 并说明原因（没有 goal 服务就没有 goal-round driver，源不会自动续跑，降级是安全的）。拿到服务但 `goals.get` 抛出 `GOAL_AGENT_NOT_LIVE` 以外的错误时**失败关闭**：取消交接并报错，避免“报告已停源、实际仍在续跑”。
 5. `goals.get(exec.agent)` 读源 goal；`GOAL_AGENT_NOT_LIVE` 时通过 `ctx.agents.get` 找到源会话的 live agent 重试一次，仍解析不到则取消交接；没有 goal 视为“无需暂停”。
 6. 重复交接检查：状态里有该源的 takeover 记录，且源 goal 当前仍是 `paused` 时拒绝，并返回原后继 id。用户 `resume` 源 goal、goal 已 `complete`、或源已没有 goal 时，允许新的交接。
@@ -81,7 +81,7 @@
 - 修剪：写入时保留最近 1000 条、丢弃 30 天前的记录。
 - 只有 `mode=takeover` 且 `sourceStopped=true` 才写 `handoffs` 记录（键为后继 id）；`copy`/`move` 不写，避免污染重复检查。
 - 链深只沿 takeover 边计算：previous 是 `handoffs[sourceId]`（当前源作为后继的那条父边），`rootId = previous?.rootId ?? sourceId`，`depth = (previous?.depth ?? 0) + 1`。
-- 上限：默认 20，`DSH_HANDOFF_MAX_CHAIN_DEPTH` 覆盖。超过时抛错，错误包含 rootId、当前 depth、上限和处置建议（在现有后继里继续，或调高上限）。
+- 不设上限：按用户 2026-12-13 的决定，链深只记录与展示，不参与拒绝；`DSH_HANDOFF_MAX_CHAIN_DEPTH` 已移除。
 
 ## 6. 返回值
 
@@ -92,7 +92,7 @@
   "mode": "copy | move | takeover",
   "sourceStopped": true,
   "sourceGoal": { "id": "goal-...", "phaseBefore": "active", "phaseAfter": "paused" },
-  "chain": { "rootId": "session-...", "depth": 1, "maxDepth": 20 },
+  "chain": { "rootId": "session-...", "depth": 1 },
   "note": "..."
 }
 ```
@@ -113,7 +113,7 @@
 | takeover，源无 goal | 不 pause，`sourceStopped=true`（没有可续跑的东西） |
 | takeover，源 goal 已 paused/complete | 不 pause，`sourceStopped=true`，`phaseAfter` 保持原值 |
 | takeover，重复交接且源仍停止 | 拒绝，返回原后继 id |
-| takeover，链深超限 | 拒绝，不产生任何副作用 |
+| takeover，链深任意 | 允许，记录实际 depth（不设上限） |
 
 ## 8. 测试计划
 
@@ -128,7 +128,7 @@
 5. stale revision → 重新 get 后重试一次成功。
 6. 没有 goals 服务 → 走 copy，`sourceStopped=false`。
 7. 源 goal 不存在 → 不 pause，`sourceStopped=true`。
-8. 链深 1→2 允许；到达上限再交接被拒绝，且 `controller.fork` 未被调用。
+8. 链深 1→2 允许；预置 depth 20 后再交接也允许，返回 depth 21。
 9. 重复交接（源 paused）被拒绝；用户 resume 后允许。
 10. copy 不读 goals、不写状态文件。
 11. `start_turn` 默认 true 时，`controller.prompt` 在源 `turn/end` 之后才被调用；显式 false 时不排。
@@ -145,7 +145,7 @@
 5. 断言：源会话出现 `goal/change` operation=pause 且 UI 显示「已暂停的目标」；后继会话存在且首条消息是交接简报；`$DSH_HOME/handoff/state.json` 有 `{from, at, rootId, depth}`；源会话 turn/end 后没有新的 goal round。
 6. 凭据用进程环境变量 `DEEPSEEK_API_KEY`（拷 `.credentials.yaml` 到隔离 home 仍会报 `MISSING_CREDENTIAL`）；测试结束删除整个临时 home，不把凭据写进仓库。
 
-需要先确认 `dsh` 是否读取 `DSH_HOME`（launcher 里未见显式设置），实现阶段第一步验证。
+已验证：`dsh` 读取 `DSH_HOME`，隔离 home 的 profile、会话与 state 都落在该目录下；测试结束删除整个临时 home。
 
 ## 9. 与 budget guard 的配合
 
@@ -164,17 +164,17 @@
 
 1. 模式名：用户明确确认用 `takeover`。
 2. `takeover` 的 `start_turn` 默认 `true` 且延迟到源 turn/end：用户表示缺少上下文判断“默认 false”的含义，解释后未提出改动，按推荐值保留。
-3. 链深默认 20：用户表示不清楚它控制什么、是否必要、是否与 budget guard 冲突，解释后未提出改动，按推荐值保留；`DSH_HANDOFF_MAX_CHAIN_DEPTH` 可覆盖。
+3. 链深不设限：用户明确要求不设上限。`depth` 仍随 `state.json` 记录并在返回值里展示，但不再触发拒绝；`DSH_HANDOFF_MAX_CHAIN_DEPTH` 已移除。
 
 三项默认值已定。发布与升级 desktop profile 仍需用户明确指令；npm publish 需要用户本机 2FA。
 
 ## 12. 验证结果（2026-12-13）
 
-- 单元测试：`npm test` → 77 tests / 75 pass / 0 fail / 2 cancelled（`test/visible-turn.test.mjs:125`、`:143` 为改动前既有；新增 5 例覆盖 foreign caller agent 重试、不可解析 agent、坏 state 拒绝覆盖、prune 保留祖先、链深变量严格解析）。
-- 隔离 DSH_HOME（`/tmp/dsh-e2e.RitT53`，web profile `e2eweb`，插件 link 安装）真实 e2e：源会话 `session-67b8fa93` 创建 goal 后调用 `handoff_session(mode=takeover, history=summary, start_turn=false)`，返回 `mode=takeover, sourceStopped=true, sourceGoal={phaseBefore:"active", phaseAfter:"paused"}, chain={rootId:源会话, depth:1, maxDepth:20}`；子会话 `session-d4a2cd38` 创建且未被自动启动；`state.json` 键为子会话、`depth:1`；UI 显示「已暂停的目标」。
-- 链深拒绝 e2e（同一隔离环境）：在 `state.json` 给探针会话预置 `depth: 20` 后再调用 takeover，真实 host 直接拒绝、未创建会话：`Error: handoff: 这次 takeover 会成为第 21 层交接链（根会话 session-0daee0b7-3ef7-4729-93a9-82705ad991f9，上限 20）。继续交接只会让链无限变长；请在当前最新的会话里继续工作，或显式用 mode="copy" 开一条独立分支（copy 不会停止源会话）。`
+- 单元测试：`npm test` → 76 tests / 74 pass / 0 fail / 2 cancelled（`test/visible-turn.test.mjs:125`、`:143` 为改动前既有；新增用例覆盖 foreign caller agent 重试、不可解析 agent、坏 state 拒绝覆盖、prune 保留祖先、链深超过旧上限仍允许）。
+- 隔离 DSH_HOME（`/tmp/dsh-e2e.RitT53`，web profile `e2eweb`，插件 link 安装）真实 e2e：源会话 `session-67b8fa93` 创建 goal 后调用 `handoff_session(mode=takeover, history=summary, start_turn=false)`，返回 `mode=takeover, sourceStopped=true, sourceGoal={phaseBefore:"active", phaseAfter:"paused"}, chain={rootId:源会话, depth:1}`；子会话 `session-d4a2cd38` 创建且未被自动启动；`state.json` 键为子会话、`depth:1`；UI 显示「已暂停的目标」。
+- 链深拒绝 e2e 属于已移除的旧行为（当时上限 20）：在 `state.json` 给探针会话预置 `depth: 20` 后调用 takeover 会被真实 host 拒绝。用户 2026-12-13 决定不设限后，上限与拒绝逻辑已删除；预置 depth 20 现在会允许并记录 depth 21，由 `test/takeover.test.mjs` 的「a takeover chain keeps growing past the old 20-level limit」覆盖（本次未重跑真实 host e2e）。
 - 重复交接 e2e：对 goal 已 paused 且已有后继的源会话再次 takeover，返回 `Error: handoff: 源会话 session-67b8fa93-5329-45b9-9022-59fb3c68db55 已经 takeover 交接给 session-d4a2cd38-538c-48a4-9c5a-cee630f53d54，且它的 goal 仍是 paused。请在后继会话里继续；如果确实要从源会话再交接一次，先在源会话里 resume 这个 goal。`；两次拒绝都没有新增会话目录、没有写 `state.json`。
 - 真实 host 暴露的 bug：`RESULT_SCHEMA.sourceGoal.type: ["object","null"]` 不被 `assertSupportedJsonSchema` 接受，插件在真实环境注册失败（`JsonSchemaError: … type must be a single type string`）。已改为单类型 `object`，无 goal 时省略该字段（提交 `188e9d9`）。
-- 审查后修复（未发布）：延迟启动的 summary 简报先经 `openVisibleTurn` 持久化、turn/end 后只发内存 nudge；`GOAL_AGENT_NOT_LIVE` 通过 live agent 重试；无 goals 服务不写链；记录失败时错误说明后继已建；state 读失败拒绝覆盖、prune 保留最近边的祖先、链深解析严格化。
-- 提交：`6282b98`（takeover 实现）、`188e9d9`（schema 修复）。
-- 待办：用户对 §11 三项的确认；budget guard 文案与发布按 [`budget-guard-integration.md`](budget-guard-integration.md)、[`release-plan.md`](release-plan.md) 执行。
+- 审查后修复（未发布）：延迟启动的 summary 简报先经 `openVisibleTurn` 持久化、turn/end 后只发内存 nudge；`GOAL_AGENT_NOT_LIVE` 通过 live agent 重试；无 goals 服务不写链；记录失败时错误说明后继已建；state 读失败拒绝覆盖、prune 保留最近边的祖先。
+- 提交：`6282b98`（takeover 实现）、`188e9d9`（schema 修复）、`b395a9b`（审查后修复）、`87bd66e`（0.8.0）、`3fe7cf9`（默认值记录）；链深不设限随 `feat/takeover` 最新提交。
+- 待办：budget guard 文案与发布按 [`budget-guard-integration.md`](budget-guard-integration.md)、[`release-plan.md`](release-plan.md) 执行，等用户明确指令。

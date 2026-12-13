@@ -126,11 +126,10 @@ const RESULT_SCHEMA = {
     chain: {
       type: "object",
       additionalProperties: false,
-      required: ["rootId", "depth", "maxDepth"],
+      required: ["rootId", "depth"],
       properties: {
         rootId: { type: "string" },
-        depth: { type: "number" },
-        maxDepth: { type: "number" }
+        depth: { type: "number" }
       }
     },
     title: { type: "string" },
@@ -351,8 +350,7 @@ export function apply(ctx) {
           ...(takeover.sourceGoal === null ? {} : { sourceGoal: takeover.sourceGoal }),
           chain: {
             rootId: takeover.chain.rootId,
-            depth: takeover.chain.depth,
-            maxDepth: takeover.chain.maxDepth
+            depth: takeover.chain.depth
           }
         };
 
@@ -635,15 +633,9 @@ export function apply(ctx) {
         // degraded takeover behaves exactly like copy: do not start a turn by
         // default. An explicit start_turn is still honoured.
         if (goals === undefined && args?.start_turn === undefined) startTurn = false;
+        // The chain is recorded for observability and duplicate detection, but
+        // its depth is deliberately uncapped: a takeover chain may keep going.
         const chain = await chainPosition(sourceId);
-        // No goals means no edge is recorded (recordTakeoverChild skips it), so
-        // the chain cannot grow and its limit has nothing to enforce.
-        if (goals !== undefined && chain.depth > chain.maxDepth) {
-          throw new Error(
-            `handoff: 这次 takeover 会成为第 ${chain.depth} 层交接链（根会话 ${chain.rootId}，上限 ${chain.maxDepth}）。` +
-              "继续交接只会让链无限变长；请在当前最新的会话里继续工作，或显式用 mode=\"copy\" 开一条独立分支（copy 不会停止源会话）。"
-          );
-        }
         if (pendingStarts.has(sourceId)) {
           throw new Error("handoff: 本回合已经安排过一次 takeover 交接，等这轮结束、简报投递之后再交接。");
         }

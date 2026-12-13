@@ -4,8 +4,8 @@ takeover 是向后兼容的新模式：默认仍是 `copy`，`move` 与 `history
 
 ## 发布前必须满足
 
-- 默认值已确认：模式名 `takeover`（用户明确确认）；`start_turn` 延迟启动与链深 20 按推荐保留（用户表示细节缺少上下文、未提出改动）。发布执行仍等用户明确指令。
-- `cd /Users/garin/Project/llm/dsh-handoff && npm test` 全绿；当前基线 77 tests / 75 pass / 2 cancelled（`test/visible-turn.test.mjs:125`、`:143` 为改动前既有）。
+- 默认值已确认：模式名 `takeover`；`start_turn` 默认 `true` 且延迟到源 turn/end；链深不设限（用户 2026-12-13 明确要求）。发布执行仍等用户明确指令。
+- `cd /Users/garin/Project/llm/dsh-handoff && npm test` 全绿；当前基线 76 tests / 74 pass / 2 cancelled（`test/visible-turn.test.mjs:125`、`:143` 为改动前既有）。
 - 隔离 DSH_HOME 的 web profile e2e 已通过：源 goal active→paused、`sourceStopped: true`、子会话创建、`state.json` depth 1。
 - README、`docs/takeover-design.md`、`docs/budget-guard-integration.md` 与代码一致。
 
@@ -45,7 +45,7 @@ takeover 是向后兼容的新模式：默认仍是 `copy`，`move` 与 `history
 | takeover + start_turn=false | 源 goal paused，子会话不被自动启动 |
 | takeover 无 goal | 不 pause，`sourceStopped:true`，note 说明没有可暂停的 goal |
 | takeover 无 goals 服务 | 降级 copy 并说明 |
-| 链深 21 | 拒绝且不创建会话 |
+| 链深超过旧上限 20 | 允许，记录实际 depth |
 | 重复交接（源仍 paused） | 拒绝并给出原后继 id |
 | resume 源 goal 后再 takeover | 允许，按新链记录并再次暂停源 goal |
 | pause 失败 | 不创建会话，无副作用 |
@@ -57,7 +57,7 @@ takeover 是向后兼容的新模式：默认仍是 `copy`，`move` 与 `history
 - `takeover` 需要 profile 提供 `goals` 服务；headless/acp/sdk 类 profile 会降级为 copy（这些环境也没有 handoff 所需的 sessionController/workspaceRegistry，handoff 本身不可用）。
 - 延迟启动的 `pendingStarts` 是进程内状态：如果交接后、源 `turn/end` 之前 DSH 重启，子会话不会被自动启动（简报仍在，可手动发一条消息）。
 - `state.json` 只做链深与去重依据，不是租约；不阻止用户手动 resume 源 goal 后再次交接（此时按新一轮处理）。
-- 交接链上限是 20 层，超限的拒绝信息会给出当前 depth 与 maxDepth；环境变量 `DSH_HANDOFF_MAX_CHAIN_DEPTH` 可调整。
+- 交接链深度不设上限；`state.json` 与返回值仍记录 depth 供观察和去重。
 
 ## 回滚
 

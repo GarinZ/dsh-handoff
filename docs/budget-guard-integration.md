@@ -37,7 +37,7 @@ const HARD_TEXT_ROOT = '[BUDGET-HARD] 触发硬熔断：立即停止新增改动
 1. hard deny 仍放行 `run_code` 与 `handoff_session`，所以熔断后交接能执行。
 2. takeover 的 `start_turn` 默认 true 但延迟到源会话 `turn/end`：工具调用返回后回合正常结束，子会话才收到简报，不会出现两个 writer。
 3. 源 goal 在交接前 paused；如果后继没创建成功，handoff 用 pause 返回的 revision 恢复，源会话不会卡死在 paused。
-4. 交接链写入 `$DSH_HOME/handoff/state.json`；链深超过 20 层时 takeover 直接拒绝，不产生新会话。
+4. 交接链写入 `$DSH_HOME/handoff/state.json`；链深不设上限，只记录实际深度。
 
 ## 隔离验证（不碰运行中的 profile）
 

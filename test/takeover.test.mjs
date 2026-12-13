@@ -4,7 +4,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { apply } from "../index.js";
-import { handoffStateDir, maxChainDepth, readHandoffState, recordTakeoverEdge } from "../lib/handoff-state.js";
+import { handoffStateDir, readHandoffState, recordTakeoverEdge } from "../lib/handoff-state.js";
 
 const settle = async () => {
   await new Promise((resolve) => setImmediate(resolve));
@@ -15,7 +15,6 @@ const settle = async () => {
 const freshStateDir = async () => {
   const dir = await mkdtemp(join(tmpdir(), "handoff-state-"));
   process.env.DSH_HANDOFF_STATE_DIR = dir;
-  delete process.env.DSH_HANDOFF_MAX_CHAIN_DEPTH;
   return dir;
 };
 
@@ -187,7 +186,7 @@ test("takeover pauses the source goal and starts the successor only after the so
   assert.equal(result.mode, "takeover");
   assert.equal(result.sourceStopped, true);
   assert.deepEqual(result.sourceGoal, { id: "goal-1", phaseBefore: "active", phaseAfter: "paused" });
-  assert.deepEqual(result.chain, { rootId: source.id, depth: 1, maxDepth: 20 });
+  assert.deepEqual(result.chain, { rootId: source.id, depth: 1 });
   assert.equal(result.queued, true);
   assert.equal(result.briefAttached, true, "the visible brief must be durable before turn/end");
   assert.equal(result.turnStarted, false);
@@ -317,7 +316,7 @@ test("a source session without a goal stops nothing", async (t) => {
   assert.equal(goals.calls.length, 1);
 });
 
-test("the chain limit refuses before any goal is read or successor created", async (t) => {
+test("a takeover chain keeps growing past the old 20-level limit", async (t) => {
   const dir = await freshStateDir();
   t.after(() => rm(dir, { recursive: true, force: true }));
   const source = fakeSession();
@@ -330,12 +329,16 @@ test("the chain limit refuses before any goal is read or successor created", asy
   const controller = makeController();
   const { run } = makeEnv({ goals, controller, source });
 
-  await assert.rejects(
-    () => run({ mode: "takeover", history: "summary" }),
-    /第 21 层交接链[\s\S]*上限 20/,
-  );
-  assert.equal(goals.calls.length, 0);
-  assert.equal(controller.calls.created, 0);
+  const result = await run({ mode: "takeover", history: "summary", start_turn: false });
+  assert.equal(result.chain.rootId, "root");
+  assert.equal(result.chain.depth, 21);
+  assert.equal("maxDepth" in result.chain, false, "the cap is gone, not merely raised");
+  assert.equal(goals.phase, "paused");
+  assert.equal(controller.calls.created, 1);
+
+  const state = JSON.parse(await readFile(join(dir, "state.json"), "utf8"));
+  assert.equal(state.handoffs["session-child"].rootId, "root");
+  assert.equal(state.handoffs["session-child"].depth, 21);
 });
 
 test("a repeated takeover is refused while the source goal stays paused", async (t) => {
@@ -513,23 +516,6 @@ test("pruning keeps the expired ancestor of a recent edge", async (t) => {
   assert.ok(state.handoffs["old-root"], "the ancestor must survive pruning so depth is not reset");
   assert.ok(state.handoffs.child);
   assert.ok(state.handoffs.grand);
-});
-
-test("the chain-depth override accepts only plain positive integers", () => {
-  const previous = process.env.DSH_HANDOFF_MAX_CHAIN_DEPTH;
-  try {
-    process.env.DSH_HANDOFF_MAX_CHAIN_DEPTH = "7";
-    assert.equal(maxChainDepth(), 7);
-    process.env.DSH_HANDOFF_MAX_CHAIN_DEPTH = "20abc";
-    assert.equal(maxChainDepth(), 20);
-    process.env.DSH_HANDOFF_MAX_CHAIN_DEPTH = "0";
-    assert.equal(maxChainDepth(), 20);
-    process.env.DSH_HANDOFF_MAX_CHAIN_DEPTH = " 9 ";
-    assert.equal(maxChainDepth(), 9);
-  } finally {
-    if (previous === undefined) delete process.env.DSH_HANDOFF_MAX_CHAIN_DEPTH;
-    else process.env.DSH_HANDOFF_MAX_CHAIN_DEPTH = previous;
-  }
 });
 
 test("the state store follows DSH_HOME when no explicit dir is set", async () => {
