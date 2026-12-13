@@ -46,6 +46,8 @@ import {
   readContextWindow
 } from "./lib/context-size.js";
 import { openVisibleTurn } from "./lib/visible-turn.js";
+import { chainPosition, latestTakeoverChild, recordTakeoverEdge } from "./lib/handoff-state.js";
+import { pauseSourceGoal, resumeSourceGoal } from "./lib/takeover.js";
 
 export const name = "dsh-handoff";
 export const inject = ["tools", "agents", "sessions"];
@@ -80,9 +82,11 @@ const PARAMETERS = {
     },
     mode: {
       type: "string",
-      enum: ["copy", "move"],
+      enum: ["copy", "move", "takeover"],
       description:
-        "copy (default) leaves this session untouched and starts a new one in the target workspace. move relocates THIS session into the target workspace at the end of the current turn — same id, history kept — and records the brief before it goes; use it only when the user wants this conversation itself to continue elsewhere."
+        "copy (default) leaves this session untouched and starts a new one in the target workspace. " +
+        "move relocates THIS session into the target workspace at the end of the current turn — same id, history kept — and records the brief before it goes; use it only when the user wants this conversation itself to continue elsewhere. " +
+        "takeover pauses THIS session's goal before the successor is created, so the source does not keep auto-continuing in parallel; use it for automatic/budget handoffs and whenever exactly one session should own the work. Manual forks that must keep the source alive should use copy."
     },
     title: {
       type: "string",
@@ -92,7 +96,7 @@ const PARAMETERS = {
     start_turn: {
       type: "boolean",
       description:
-        "Run one turn in the new session immediately (it receives the brief as a prompt and answers it). Defaults to false, which only records the brief. Set it when the user wants the handoff to continue working right away."
+        "Run one turn in the new session immediately (it receives the brief as a prompt and answers it). Defaults to false for copy, which only records the brief, and to true for takeover. A takeover's first turn is queued and starts only after the source turn ends, so the source never has two writers in the same turn; pass false to only record the brief."
     }
   }
 };
@@ -107,6 +111,28 @@ const RESULT_SCHEMA = {
     workspaceTitle: { type: "string" },
     workspaceCreated: { type: "boolean" },
     history: { type: "string", enum: ["full", "summary"] },
+    mode: { type: "string", enum: ["copy", "move", "takeover"] },
+    sourceStopped: { type: "boolean" },
+    sourceGoal: {
+      type: ["object", "null"],
+      additionalProperties: false,
+      required: ["id", "phaseBefore", "phaseAfter"],
+      properties: {
+        id: { type: "string" },
+        phaseBefore: { type: "string" },
+        phaseAfter: { type: "string" }
+      }
+    },
+    chain: {
+      type: "object",
+      additionalProperties: false,
+      required: ["rootId", "depth", "maxDepth"],
+      properties: {
+        rootId: { type: "string" },
+        depth: { type: "number" },
+        maxDepth: { type: "number" }
+      }
+    },
     title: { type: "string" },
     copiedEvents: { type: "number" },
     briefAttached: { type: "boolean" },
@@ -273,6 +299,125 @@ export function apply(ctx) {
     `Read it as your own working memory, not as a user request: “下一步” is the plan you inherited — re-check it against the latest user instruction before acting.\n\n` +
     summary;
 
+  const goalsService = () => {
+    try {
+      const service = ctx.get("goals", false);
+      return service === false ? undefined : service;
+    } catch {
+      return undefined;
+    }
+  };
+
+  /**
+   * Remember which successor a source handed off to, immediately after the
+   * successor exists. From this point on the source goal must stay paused:
+   * resuming it would recreate the parallel auto-continuation the takeover
+   * exists to stop.
+   */
+  const recordTakeoverChild = async (takeover, childId) => {
+    takeover.childId = childId;
+    try {
+      await recordTakeoverEdge({
+        sourceId: takeover.sourceId,
+        childId,
+        rootId: takeover.chain.rootId,
+        depth: takeover.chain.depth
+      });
+    } catch (error) {
+      throw new Error(
+        `handoff: 新会话 ${childId} 已创建，但记录交接链失败（${error instanceof Error ? error.message : String(error)}）。`
+      );
+    }
+  };
+
+  const takeoverResultFields = (takeover) =>
+    takeover === undefined
+      ? {}
+      : {
+          mode: "takeover",
+          sourceStopped: takeover.sourceStopped,
+          sourceGoal: takeover.sourceGoal ?? null,
+          chain: {
+            rootId: takeover.chain.rootId,
+            depth: takeover.chain.depth,
+            maxDepth: takeover.chain.maxDepth
+          }
+        };
+
+  const takeoverNote = (takeover, deferred) => {
+    if (takeover === undefined) return "";
+    const parts = [];
+    if (takeover.goals === undefined) {
+      parts.push("本机没有 goals 服务，takeover 退化为 copy：源会话没有 goal 可停止，本次 sourceStopped=false。");
+    } else if (takeover.reason === "no-goal") {
+      parts.push("源会话当前没有 goal，没有需要停止的自动续跑。");
+    } else if (takeover.reason === "not-active") {
+      parts.push(`源会话的 goal 当前是 ${takeover.sourceGoal?.phaseAfter ?? "非 active"}，未做改动。`);
+    } else if (takeover.reason === "paused") {
+      parts.push(`已在创建后继前暂停源会话的 goal（revision ${takeover.paused?.revision ?? "?"}），它不会再自动续跑。`);
+    }
+    if (deferred) parts.push("交接简报已排队，等源会话本轮结束后自动投递给新会话。");
+    return parts.join("");
+  };
+
+  /**
+   * Successors whose first turn waits for the source turn to end. Starting both
+   * in the same turn would leave two sessions writing the same worktree at once.
+   */
+  const pendingStarts = new Map();
+  const queueDeferredStart = (sourceId, childId, text) => {
+    pendingStarts.set(sourceId, { childId, text });
+  };
+  const startDeferredChild = async (session) => {
+    const pending = pendingStarts.get(session.id);
+    if (pending === undefined) return;
+    pendingStarts.delete(session.id);
+    const controller = ctx.get("sessionController", false);
+    if (controller === undefined) {
+      log.warn?.(`dsh-handoff: deferred successor ${pending.childId} cannot start — session controller is unavailable`);
+      return;
+    }
+    try {
+      await controller.prompt(
+        { requestId: randomUUID(), sessionId: pending.childId, mode: "queue", content: [{ type: "text", text: pending.text }] },
+        undefined
+      );
+      log.info?.(`dsh-handoff: started deferred successor ${pending.childId} after ${session.id} ended its turn`);
+    } catch (error) {
+      log.warn?.(`dsh-handoff: starting deferred successor ${pending.childId} failed, appending the brief instead: ${String(error)}`);
+      const child = ctx.sessions.get(pending.childId);
+      if (child !== undefined && typeof child.append === "function") {
+        try {
+          appendBrief(child, pending.text, { messageId: randomUUID() });
+        } catch (appendError) {
+          log.warn?.(`dsh-handoff: appending the deferred brief to ${pending.childId} also failed: ${String(appendError)}`);
+        }
+      }
+    }
+  };
+
+  /**
+   * Undo the pause when the successor was never created. Once a successor id
+   * exists the source stays paused, and the error says so.
+   */
+  const abortTakeover = async (takeover, error) => {
+    const reason = error instanceof Error ? error.message : String(error);
+    if (takeover === undefined) throw error;
+    if (takeover.childId !== undefined) {
+      const suffix = takeover.paused === undefined
+        ? ""
+        : `\n新会话 ${takeover.childId} 已创建；源会话 ${takeover.sourceId} 保持 paused（不会自动续跑）。`;
+      throw new Error(`${reason}${suffix}`);
+    }
+    const restored = await resumeSourceGoal({ goals: takeover.goals, agent: takeover.agent, paused: takeover.paused });
+    const suffix = takeover.paused === undefined
+      ? ""
+      : restored.resumed
+        ? "\n源会话的 goal 已恢复为 active。"
+        : `\n源会话的 goal 无法自动恢复（${restored.error instanceof Error ? restored.error.message : String(restored.error)}），它仍是 paused，需要手动 resume。`;
+    throw new Error(`${reason}${suffix}`);
+  };
+
   /**
    * summary-only handoff: a blank session in the target workspace, plus the brief.
    *
@@ -280,12 +425,16 @@ export function apply(ctx) {
    * of inheriting a saturated one, and `create()` writes it straight into the
    * target workspace — no relocation, no working-directory fix-up.
    */
-  const handoffSummaryOnly = async ({ controller, workspace, workspaceCreated, source, sourceId, summary, args, exec }) => {
+  const handoffSummaryOnly = async ({
+    controller, workspace, workspaceCreated, source, sourceId, summary, args, exec,
+    mode, startTurn, takeover, takeoverFields, extraNote
+  }) => {
     const created = await controller.create({ workspaceId: workspace.id });
     const childId = created?.sessionId;
     if (typeof childId !== "string" || childId.length === 0) {
       throw new Error("handoff: the session controller did not return a new session id");
     }
+    if (takeover !== undefined) await recordTakeoverChild(takeover, childId);
 
     let appliedTitle;
     const requestedTitle = typeof args?.title === "string" ? args.title.trim() : "";
@@ -303,7 +452,14 @@ export function apply(ctx) {
     const signal = exec.signal ?? new AbortController().signal;
     let briefAttached = true;
     let turnStarted = false;
-    if (args?.start_turn === true) {
+    let queued = false;
+    if (takeover !== undefined && startTurn) {
+      // The successor's first turn waits for the source turn to end: the source
+      // goal is already paused, but it may still be mid-turn.
+      queueDeferredStart(sourceId, childId, briefText);
+      briefAttached = false;
+      queued = true;
+    } else if (startTurn) {
       // A real first turn: the loop opens it and the brief is its first message.
       await controller.prompt(
         { requestId: randomUUID(), sessionId: childId, mode: "queue", content: [{ type: "text", text: briefText }] },
@@ -337,13 +493,17 @@ export function apply(ctx) {
       workspaceTitle: String(workspace.title ?? basename(workspace.path)),
       workspaceCreated,
       history: "summary",
+      ...(takeover === undefined ? { mode } : takeoverFields),
       ...(appliedTitle === undefined ? {} : { title: appliedTitle }),
+      ...(queued ? { queued: true } : {}),
       briefAttached,
       turnStarted,
       cwdSynced: "synced",
       note:
         `已在工作区「${workspace.title}」(${workspace.path}) 新建会话 ${childId}，它只带着交接简报、没有复制历史。` +
-        `原会话保持不变；如果新会话需要精确上下文，可以改用 history=full 重新交接。`
+        (extraNote.length > 0
+          ? extraNote
+          : "原会话保持不变；如果新会话需要精确上下文，可以改用 history=full 重新交接。")
     };
   };
 
@@ -409,7 +569,9 @@ export function apply(ctx) {
       if (target.length === 0) throw new Error("handoff: `target` must be a non-empty workspace path, id, or title");
       if (summary.length === 0) throw new Error("handoff: `summary` must be a non-empty handoff brief");
       const history = args?.history === "summary" ? "summary" : "full";
-      if (history === "summary" && args?.mode === "move") {
+      const mode = args?.mode === "takeover" ? "takeover" : args?.mode === "move" ? "move" : "copy";
+      const startTurn = args?.start_turn === undefined ? mode === "takeover" : args?.start_turn === true;
+      if (history === "summary" && mode === "move") {
         throw new Error(
           "handoff: history=summary cannot be combined with mode=move — move relocates this session itself (with its full history) at the end of the turn. " +
           "Use mode=copy (the default) for a summary-only handoff, or drop history=summary to move this session."
@@ -432,6 +594,34 @@ export function apply(ctx) {
             "handoff: 这次会话还没有可交接的对话（至少需要一问一答）。先做点工作，或者等这一轮结束再交接。"
           );
         }
+      }
+
+      let takeover;
+      if (mode === "takeover") {
+        const goals = goalsService();
+        const chain = await chainPosition(sourceId);
+        if (goals !== undefined && chain.depth > chain.maxDepth) {
+          throw new Error(
+            `handoff: 这次 takeover 会成为第 ${chain.depth} 层交接链（根会话 ${chain.rootId}，上限 ${chain.maxDepth}）。` +
+              "继续交接只会让链无限变长；请在当前最新的会话里继续工作，或显式用 mode=\"copy\" 开一条独立分支（copy 不会停止源会话）。"
+          );
+        }
+        if (pendingStarts.has(sourceId)) {
+          throw new Error("handoff: 本回合已经安排过一次 takeover 交接，等这轮结束、简报投递之后再交接。");
+        }
+        const previous = await latestTakeoverChild(sourceId);
+        takeover = {
+          agent,
+          sourceId,
+          chain,
+          previousChildId: previous?.childId,
+          goals,
+          childId: undefined,
+          paused: undefined,
+          sourceStopped: false,
+          sourceGoal: null,
+          reason: undefined
+        };
       }
 
       // Refuse the copy before it is made. A session whose body already fills
@@ -457,7 +647,14 @@ export function apply(ctx) {
 
       const { workspace, created: workspaceCreated } = await resolveTarget(registry, target);
 
-      if (args?.mode === "move") {
+      if (takeover !== undefined && takeover.goals !== undefined) {
+        Object.assign(
+          takeover,
+          await pauseSourceGoal({ goals: takeover.goals, agent, sourceId, previousChildId: takeover.previousChildId })
+        );
+      }
+
+      if (mode === "move") {
         pendingMoves.set(sourceId, { targetPath: workspace.path, brief: buildBrief(sourceId, source.header.cwd, summary) });
         log.info?.(`dsh-handoff: queued move of ${sourceId} to ${workspace.path}`);
         return {
@@ -466,6 +663,7 @@ export function apply(ctx) {
           workspaceTitle: String(workspace.title ?? basename(workspace.path)),
           workspaceCreated,
           history: "full",
+          mode: "move",
           briefAttached: false,
           turnStarted: false,
           queued: true,
@@ -475,12 +673,21 @@ export function apply(ctx) {
         };
       }
 
+      const takeoverFields = takeoverResultFields(takeover);
+      const extraNote = takeoverNote(takeover, takeover !== undefined && startTurn);
+
       if (history === "summary") {
-        return await handoffSummaryOnly({
-          controller, workspace, workspaceCreated, source, sourceId, summary, args, exec
-        });
+        try {
+          return await handoffSummaryOnly({
+            controller, workspace, workspaceCreated, source, sourceId, summary, args, exec,
+            mode, startTurn, takeover, takeoverFields, extraNote
+          });
+        } catch (error) {
+          return await abortTakeover(takeover, error);
+        }
       }
 
+      try {
       // The fork reads the durable log; flush first so the last buffered events are included.
       try {
         await ctx.sessions.flush(source);
@@ -493,6 +700,7 @@ export function apply(ctx) {
       if (typeof childId !== "string" || childId.length === 0) {
         throw new Error("handoff: the session controller did not return a forked session id");
       }
+      if (takeover !== undefined) await recordTakeoverChild(takeover, childId);
 
       let child = ctx.sessions.get(childId);
       if (child !== undefined) {
@@ -539,14 +747,25 @@ export function apply(ctx) {
         `From session ${sourceId} (workspace ${source.header.cwd}).\n` +
         `Full history above was copied verbatim; this brief is the summary written at handoff time.\n\n` +
         summary;
-      const { briefAttached, turnStarted } = await attachBrief({
-        controller,
-        sessionId: childId,
-        session: child,
-        text: brief,
-        startTurn: args?.start_turn === true,
-        signal: exec.signal ?? new AbortController().signal
-      });
+      const deferredStart = takeover !== undefined && startTurn;
+      let briefAttached;
+      let turnStarted;
+      let queued = false;
+      if (deferredStart) {
+        queueDeferredStart(sourceId, childId, brief);
+        briefAttached = false;
+        turnStarted = false;
+        queued = true;
+      } else {
+        ({ briefAttached, turnStarted } = await attachBrief({
+          controller,
+          sessionId: childId,
+          session: child,
+          text: brief,
+          startTurn: takeover === undefined ? startTurn : false,
+          signal: exec.signal ?? new AbortController().signal
+        }));
+      }
 
       const copiedEvents = typeof child?.seq === "number" ? child.seq + 1 : undefined;
       log.info?.(`dsh-handoff: ${sourceId} handed off to ${childId} in ${relocated.workspace.path}`);
@@ -557,16 +776,24 @@ export function apply(ctx) {
         workspaceTitle: String(relocated.workspace.title ?? basename(relocated.workspace.path)),
         workspaceCreated: workspaceCreated || relocated.workspace.created === true,
         history: "full",
+        ...(takeover === undefined ? { mode } : takeoverFields),
         ...(copiedEvents === undefined ? {} : { copiedEvents }),
         ...(appliedTitle === undefined ? {} : { title: appliedTitle }),
+        ...(queued ? { queued: true } : {}),
         briefAttached,
         turnStarted,
         cwdSynced,
         note:
           `已把当前会话的完整历史复制到新会话 ${childId}，它现在位于工作区「${relocated.workspace.title}」(${relocated.workspace.path})` +
-          `，并附上了交接简报。原会话保持不变；用户在目标工作区的侧栏里打开新会话即可继续。` +
+          `，并附上了交接简报。` +
+          (extraNote.length > 0
+            ? extraNote
+            : "原会话保持不变；用户在目标工作区的侧栏里打开新会话即可继续。") +
           (contextNotice === undefined ? "" : contextNotice)
       };
+      } catch (error) {
+        return await abortTakeover(takeover, error);
+      }
     }
   };
 
@@ -1010,7 +1237,10 @@ export function apply(ctx) {
     ...registerCommands(),
     ...registerBtw(),
     ctx.on("session/event", (session, event) => {
-      if (event?.type === "turn/end") void settleMove(session);
+      if (event?.type === "turn/end") {
+        void settleMove(session);
+        void startDeferredChild(session);
+      }
       if (event?.type === "command/done") {
         // The executor's settlement landed; the late answer may now replace it.
         const record = lateResults.get(String(event.data?.commandId));
@@ -1025,6 +1255,7 @@ export function apply(ctx) {
   disposers.push(() => {
     for (const record of lateResults.values()) record.controller?.abort();
     lateResults.clear();
+    pendingStarts.clear();
     activity.dispose();
   });
   return () => {
