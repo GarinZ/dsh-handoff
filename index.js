@@ -437,9 +437,11 @@ export function apply(ctx) {
       return;
     }
     try {
+      // This wakeup fires after the source turn ends, outside the lifetime of
+      // the handoff tool call, so it carries its own cancellation signal.
       await controller.prompt(
         { requestId: randomUUID(), sessionId: pending.childId, mode: "queue", content: [{ type: "text", text: pending.text }] },
-        undefined
+        new AbortController().signal
       );
       log.info?.(`dsh-handoff: started deferred successor ${pending.childId} after ${session.id} ended its turn`);
     } catch (error) {

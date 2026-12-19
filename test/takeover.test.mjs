@@ -107,7 +107,7 @@ const fakeGoals = ({ phase = "active", revision = 8, missing = false, none = fal
 };
 
 const makeController = (hooks = {}) => {
-  const calls = { created: 0, forked: 0, createRequests: [], forkRequests: [], prompts: [], renames: [] };
+  const calls = { created: 0, forked: 0, createRequests: [], forkRequests: [], prompts: [], promptSignals: [], renames: [] };
   return {
     calls,
     async create(request) {
@@ -121,8 +121,10 @@ const makeController = (hooks = {}) => {
       calls.forkRequests.push(request);
       return { sessionId: "session-child" };
     },
-    async prompt(request) {
+    async prompt(request, signal) {
+      signal.throwIfAborted();
       calls.prompts.push(request);
+      calls.promptSignals.push(signal);
       if (hooks.onPrompt !== undefined) await hooks.onPrompt(request);
     },
     async rename(request) {
@@ -156,8 +158,8 @@ const makeEnv = ({
   apply(host.ctx);
   if (controller !== undefined) {
     const prompt = controller.prompt;
-    controller.prompt = async (request) => {
-      await prompt(request);
+    controller.prompt = async (request, signal) => {
+      await prompt(request, signal);
       // openVisibleTurn waits for the loop to close the turn it opened.
       setImmediate(() => host.emit(child, { type: "turn/end", data: { turn: 1 } }));
     };
@@ -211,6 +213,12 @@ test("takeover pauses the source goal and starts the successor only after the so
   assert.equal(controller.calls.prompts[1].sessionId, "session-child");
   assert.match(controller.calls.prompts[1].content[0].text, /交接现在生效/);
   assert.doesNotMatch(controller.calls.prompts[1].content[0].text, /^【Handoff 交接简报/);
+  assert.ok(controller.calls.promptSignals.every((signal) => signal instanceof AbortSignal && !signal.aborted));
+  assert.notEqual(
+    controller.calls.promptSignals[1],
+    controller.calls.promptSignals[0],
+    "the deferred wakeup owns a signal separate from the visibility turn"
+  );
 });
 
 test("start_turn=false records the brief without starting a second turn", async (t) => {

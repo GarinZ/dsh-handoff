@@ -68,7 +68,7 @@ fork 是**事实复制**，不是压缩：源会话如果已经被上下文压�
 dsh plugin --profile <profile> add @garinz/dsh-handoff
 
 # 或从 GitHub release 标签
-dsh plugin --profile <profile> add github:GarinZ/dsh-handoff#v0.9.0
+dsh plugin --profile <profile> add github:GarinZ/dsh-handoff#v0.9.1
 ```
 
 升级时安装新的 npm 版本或重新 add 新的 GitHub 标签；固定标签下 `dsh plugin update` 只会报告 `Already up to date`。
